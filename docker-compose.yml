@@ -12,7 +12,7 @@ services:
     environment:
       - SERVER_PORT=8080
       - AI_SERVICE_URL=http://ai-service:8000
-      - APP_AI_INTERNAL_SERVICE_KEY=kidpro_internal_secret_key_2026
+      - AI_INTERNAL_SERVICE_KEY=${AI_INTERNAL_SERVICE_KEY:?Set AI_INTERNAL_SERVICE_KEY}
     volumes:
       - uploads_data:/app/uploads
     networks:
@@ -42,7 +42,9 @@ services:
       - "8000"
     environment:
       - BLUR_THRESHOLD=80.0
-      - INTERNAL_SERVICE_KEY=kidpro_internal_secret_key_2026
+      - VECTOR_STORE_MODE=database
+      - BACKEND_URL=http://backend:8080
+      - INTERNAL_SERVICE_KEY=${AI_INTERNAL_SERVICE_KEY:?Set AI_INTERNAL_SERVICE_KEY}
     volumes:
       - ai_cache:/root/.insightface
     networks:

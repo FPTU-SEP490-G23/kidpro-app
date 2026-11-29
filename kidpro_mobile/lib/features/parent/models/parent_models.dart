@@ -809,6 +809,9 @@ class NotificationItem {
   final bool isRead;
   final String? createdAt;
   final String type; // BILLING, ATTENDANCE, REQUEST, ANNOUNCEMENT, GENERAL
+  final String? actionUrl;
+  final String? attachmentName;
+  final String? attachmentUrl;
 
   const NotificationItem({
     required this.notificationId,
@@ -817,7 +820,26 @@ class NotificationItem {
     required this.isRead,
     this.createdAt,
     this.type = 'GENERAL',
+    this.actionUrl,
+    this.attachmentName,
+    this.attachmentUrl,
   });
+
+  bool get hasImageAttachment {
+    final url = attachmentUrl?.trim() ?? '';
+    if (url.isEmpty) return false;
+    final lower = url.toLowerCase();
+    return lower.contains('/uploads/') ||
+        lower.contains('/image/upload/') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp') ||
+        lower.contains('.jpg?') ||
+        lower.contains('.jpeg?') ||
+        lower.contains('.png?') ||
+        lower.contains('.webp?');
+  }
 
   factory NotificationItem.fromJson(Map<String, dynamic> json) {
     return NotificationItem(
@@ -829,6 +851,9 @@ class NotificationItem {
       isRead: json['isRead'] as bool? ?? (json['read'] as bool? ?? false),
       createdAt: json['createdAt']?.toString(),
       type: json['type'] as String? ?? 'GENERAL',
+      actionUrl: json['actionUrl']?.toString(),
+      attachmentName: json['attachmentName']?.toString(),
+      attachmentUrl: json['attachmentUrl']?.toString(),
     );
   }
 
@@ -839,6 +864,9 @@ class NotificationItem {
     bool? isRead,
     String? createdAt,
     String? type,
+    String? actionUrl,
+    String? attachmentName,
+    String? attachmentUrl,
   }) {
     return NotificationItem(
       notificationId: notificationId ?? this.notificationId,
@@ -847,6 +875,9 @@ class NotificationItem {
       isRead: isRead ?? this.isRead,
       createdAt: createdAt ?? this.createdAt,
       type: type ?? this.type,
+      actionUrl: actionUrl ?? this.actionUrl,
+      attachmentName: attachmentName ?? this.attachmentName,
+      attachmentUrl: attachmentUrl ?? this.attachmentUrl,
     );
   }
 }
