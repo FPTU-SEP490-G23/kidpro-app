@@ -17,6 +17,8 @@ class PickupFaceCheck extends StatefulWidget {
   final int? guardianId;
   final int? authorizationId;
   final ValueChanged<PickupFaceVerification?> onResult;
+  /// Ảnh vừa quét (dùng làm bằng chứng khi báo động người lạ).
+  final ValueChanged<Uint8List>? onCaptured;
 
   const PickupFaceCheck({
     super.key,
@@ -26,6 +28,7 @@ class PickupFaceCheck extends StatefulWidget {
     this.guardianId,
     this.authorizationId,
     required this.onResult,
+    this.onCaptured,
   });
 
   @override
@@ -55,6 +58,7 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
       _result = null;
     });
     widget.onResult(null);
+    widget.onCaptured?.call(bytes);
 
     final (result, message) = await context.read<TeacherProvider>().verifyPickupFace(
           studentId: widget.studentId,
@@ -62,6 +66,8 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
           guardianId: widget.guardianId,
           authorizationId: widget.authorizationId,
           photo: bytes,
+          challengeId: scan.challengeId,
+          turnAction: scan.turnAction,
         );
     if (!mounted) return;
     setState(() {
@@ -205,7 +211,73 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
   }
 }
 
-/// Không được bàn giao (chưa đăng ký mặt / không khớp / AI lỗi): hướng dẫn cô gọi bố mẹ (BR-022).
+/// Bước 6B: AI không khớp → cô đối chiếu ảnh đăng ký với người thật và quyết định đúng / không đúng người.
+class ManualReviewButtons extends StatelessWidget {
+  final String question;
+  final bool busy;
+  final VoidCallback onValid;
+  final VoidCallback onInvalid;
+
+  const ManualReviewButtons({
+    super.key,
+    required this.question,
+    required this.busy,
+    required this.onValid,
+    required this.onInvalid,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFCD34D)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(question, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: Color(0xFF92400E))),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.error,
+                    side: const BorderSide(color: AppColors.error),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  onPressed: busy ? null : onInvalid,
+                  icon: const Icon(Icons.gpp_bad_rounded, size: 18),
+                  label: const Text('Không đúng\nbáo động', textAlign: TextAlign.center),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.success,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  onPressed: busy ? null : onValid,
+                  icon: busy
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.how_to_reg_rounded, size: 18),
+                  label: const Text('Đúng người\nbàn giao', textAlign: TextAlign.center),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Không được bàn giao (chưa đăng ký mặt / không đúng người / AI lỗi): hướng dẫn cô giữ bé và gọi bố mẹ (BR-022).
 class CallParentsCard extends StatelessWidget {
   final String title;
   final List<({String name, String? phone})> parents;

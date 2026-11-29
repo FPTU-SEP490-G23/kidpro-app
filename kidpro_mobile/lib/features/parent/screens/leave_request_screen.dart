@@ -321,12 +321,18 @@ class _LeaveRequestScreenState extends State<LeaveRequestScreen>
               final req = prov.leaveRequests[index];
               final isPending = req.status == 'PENDING';
               final isApproved = req.status == 'APPROVED';
+              // Đơn có hiệu lực ngay; được hủy khi chưa qua ngày bắt đầu nghỉ (khớp backend)
+              final today = DateUtils.dateOnly(DateTime.now());
+              final canCancel = (isPending || isApproved) &&
+                  !today.isAfter(DateUtils.dateOnly(req.startDate));
 
+              // Đơn vừa gửi (PENDING) đã có hiệu lực ngay (tự điểm danh theo mốc 08:00)
+              // -> không hiện nhãn "Chờ duyệt" cho phụ huynh.
               Color statusColor = Colors.orange;
-              String statusText = 'CHỜ DUYỆT';
+              String? statusText;
               if (isApproved) {
                 statusColor = AppColors.success;
-                statusText = 'ĐÃ DUYỆT';
+                statusText = 'ĐÃ GHI NHẬN';
               } else if (req.status == 'REJECTED') {
                 statusColor = AppColors.error;
                 statusText = 'TỪ CHỐI';
@@ -349,22 +355,25 @@ class _LeaveRequestScreenState extends State<LeaveRequestScreen>
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: statusColor.withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              statusText,
-                              style: TextStyle(
-                                color: statusColor,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12,
+                          if (statusText != null)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: statusColor.withOpacity(0.12),
+                                borderRadius: BorderRadius.circular(8),
                               ),
-                            ),
-                          ),
-                          if (isPending && req.id != null)
+                              child: Text(
+                                statusText,
+                                style: TextStyle(
+                                  color: statusColor,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            )
+                          else
+                            const SizedBox.shrink(),
+                          if (canCancel && req.id != null)
                             TextButton.icon(
                               onPressed: () async {
                                 final confirm = await showDialog<bool>(
@@ -404,6 +413,19 @@ class _LeaveRequestScreenState extends State<LeaveRequestScreen>
                           ),
                         ],
                       ),
+                      if (req.submittedAt != null) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Icon(Icons.schedule, size: 15, color: Colors.grey.shade600),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Gửi lúc ${DateFormat('HH:mm').format(req.submittedAt!)} ngày ${dateFormat.format(req.submittedAt!)}',
+                              style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+                            ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       Text(req.reason, style: TextStyle(color: Colors.grey.shade800, fontSize: 14)),
                       const Divider(height: 20),

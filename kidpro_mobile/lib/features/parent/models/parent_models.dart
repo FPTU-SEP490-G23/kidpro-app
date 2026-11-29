@@ -84,6 +84,9 @@ class LeaveRequest {
   final String status; // PENDING, APPROVED, REJECTED
   final bool eligibleForMealRefund;
 
+  /// Thời điểm phụ huynh gửi đơn (server ghi nhận) - căn cứ mốc 08:00.
+  final DateTime? submittedAt;
+
   LeaveRequest({
     this.id,
     required this.studentId,
@@ -94,6 +97,7 @@ class LeaveRequest {
     DateTime? leaveDate,
     this.status = 'PENDING',
     this.eligibleForMealRefund = false,
+    this.submittedAt,
   })  : startDate = startDate ?? leaveDate ?? DateTime.now(),
         endDate = endDate ?? leaveDate ?? startDate ?? DateTime.now();
 
@@ -119,7 +123,19 @@ class LeaveRequest {
             : DateTime.now(),
         status: json['status'] as String? ?? 'PENDING',
         eligibleForMealRefund: json['eligibleForMealRefund'] as bool? ?? false,
+        submittedAt: parseServerDateTime(json['submittedAt']),
       );
+}
+
+/// Đọc LocalDateTime từ backend: chuỗi ISO ("2026-11-25T07:30:12") hoặc mảng [y, M, d, H, m, s].
+DateTime? parseServerDateTime(dynamic raw) {
+  if (raw == null) return null;
+  if (raw is String) return DateTime.tryParse(raw);
+  if (raw is List && raw.length >= 3) {
+    int at(int i) => i < raw.length ? (raw[i] as num).toInt() : 0;
+    return DateTime(at(0), at(1), at(2), at(3), at(4), at(5));
+  }
+  return null;
 }
 
 class MedicationRequest {

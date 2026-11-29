@@ -128,6 +128,13 @@ class ApiEndpoints {
       '/api/teachers/pickup/classes/$classId/pickup-faces';
   static String teacherPickupFaceRecognize(String classId) =>
       '/api/teachers/pickup/classes/$classId/face-recognize-pickup';
+  // 6B (đúng người): cô đối chiếu ảnh người đón hợp lệ và xác nhận bàn giao
+  static String teacherPickupManualPickup(String classId) =>
+      '/api/teachers/pickup/classes/$classId/manual-pickup';
+  static String teacherPickupManualConfirm(String verificationId) =>
+      '/api/teachers/pickup/face-verify/$verificationId/manual-confirm';
+  // 6B (không đúng người) → 7B: cảnh báo người lạ
+  static const teacherPickupStrangerAlert = '/api/teachers/pickup/stranger-alert';
 
   // Pickup Face Registration - Parent (BR-022, NĐ 13/2023)
   static const parentPickupFaces = '/api/parents/pickup-faces';

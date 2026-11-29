@@ -220,6 +220,7 @@ class _BusAttendanceScreenState extends State<BusAttendanceScreen> {
               const SizedBox(height: 12),
               TextField(
                 controller: _qrTokenCtrl,
+                onChanged: (_) => setSheet(() {}),
                 decoration: InputDecoration(
                   labelText: 'Mã QR dán ở đuôi xe *',
                   hintText: trip != null ? 'VD: ${trip.plateNumber}' : null,
@@ -238,7 +239,12 @@ class _BusAttendanceScreenState extends State<BusAttendanceScreen> {
                   ),
                   icon: const Icon(Icons.lock_clock),
                   label: const Text('Xác nhận An toàn & Đóng Chuyến (MSG-100)'),
-                  onPressed: trip == null || closed
+                  // Bắt buộc có ảnh khoang xe + mã QR đuôi xe mới cho gửi (BusSafetyClosureDto @NotBlank)
+                  onPressed: trip == null ||
+                          closed ||
+                          _uploadingPhoto ||
+                          _photoUrlCtrl.text.trim().isEmpty ||
+                          _qrTokenCtrl.text.trim().isEmpty
                       ? null
                       : () async {
                           Navigator.pop(ctx);

@@ -111,6 +111,9 @@ class TeacherProvider extends ChangeNotifier {
       _students.where((s) => s.status == AttendanceStatus.notArrived).length;
   int get onLeaveCount =>
       _students.where((s) => s.status == AttendanceStatus.onLeave).length;
+  int get absentUnexcusedCount => _students
+      .where((s) => s.status == AttendanceStatus.absentUnexcused)
+      .length;
   int get totalCount => _students.length;
 
   // ─────────────────────────────────────────────────────────────
@@ -598,8 +601,11 @@ class TeacherProvider extends ChangeNotifier {
     final timeStr =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
     for (var s in _students) {
-      // Bé đã có đơn nghỉ phép được duyệt giữ nguyên 'Nghỉ phép'
-      if (s.status == AttendanceStatus.onLeave) continue;
+      // Bé đã có đơn nghỉ (có phép / không phép) giữ nguyên, không bị "cả lớp có mặt" ghi đè
+      if (s.status == AttendanceStatus.onLeave ||
+          s.status == AttendanceStatus.absentUnexcused) {
+        continue;
+      }
       s.status = defaultStatus;
       s.checkInTime ??= timeStr;
     }
@@ -625,6 +631,9 @@ class TeacherProvider extends ChangeNotifier {
         _students[index].status = AttendanceStatus.onLeave;
         break;
       case AttendanceStatus.onLeave:
+        _students[index].status = AttendanceStatus.absentUnexcused;
+        break;
+      case AttendanceStatus.absentUnexcused:
         _students[index].status = AttendanceStatus.notArrived;
         break;
     }
@@ -699,6 +708,7 @@ class TeacherProvider extends ChangeNotifier {
           case AttendanceStatus.onLeave:
             statusStr = 'ABSENT_WITH_LEAVE';
             break;
+          case AttendanceStatus.absentUnexcused:
           case AttendanceStatus.notArrived:
             statusStr = 'ABSENT_WITHOUT_LEAVE';
             break;
@@ -896,12 +906,29 @@ class TeacherProvider extends ChangeNotifier {
   }
 
   /// Quét mặt người đến đón, so khớp với ảnh đã đăng ký (BR-022).
+  /// Xin thử thách người thật quay đầu ngẫu nhiên từ server (OPT-004), dùng chung với điểm danh học sinh.
+  /// Trả về (challengeId, action) hoặc null nếu server tắt / mất mạng (khi đó chỉ kiểm tra chớp mắt).
+  Future<(String, String)?> fetchLivenessChallenge() async {
+    try {
+      final res = await _dio.post(ApiEndpoints.faceChallenge);
+      final data = res.data;
+      if (data is Map && data['challenge_id'] != null && data['action'] != null) {
+        return (data['challenge_id'].toString(), data['action'].toString());
+      }
+    } catch (e) {
+      log('fetchLivenessChallenge error: $e');
+    }
+    return null;
+  }
+
   Future<(PickupFaceVerification?, String)> verifyPickupFace({
     required String studentId,
     required String personType,
     int? guardianId,
     int? authorizationId,
     required Uint8List photo,
+    String? challengeId,
+    String? turnAction,
   }) async {
     try {
       final form = FormData.fromMap({
@@ -909,6 +936,8 @@ class TeacherProvider extends ChangeNotifier {
         'personType': personType,
         if (guardianId != null) 'guardianId': guardianId,
         if (authorizationId != null) 'authorizationId': authorizationId,
+        if (challengeId != null) 'challengeId': challengeId,
+        if (turnAction != null) 'turnAction': turnAction,
         'photo': MultipartFile.fromBytes(photo, filename: 'pickup_face.jpg'),
       });
       final res = await _dio.post(
@@ -935,10 +964,14 @@ class TeacherProvider extends ChangeNotifier {
     required String classId,
     required Uint8List photoBytes,
     bool autoCheckout = true,
+    String? challengeId,
+    String? turnAction,
   }) async {
     try {
       final form = FormData.fromMap({
         'autoCheckout': autoCheckout,
+        if (challengeId != null) 'challengeId': challengeId,
+        if (turnAction != null) 'turnAction': turnAction,
         'photo': MultipartFile.fromBytes(
           photoBytes,
           filename: 'parent_pickup.jpg',
@@ -966,8 +999,83 @@ class TeacherProvider extends ChangeNotifier {
     }
   }
 
+  /// 6B (đúng người) – quét cả lớp: cô đã đối chiếu ảnh người đón hợp lệ, xác nhận bàn giao.
+  /// Backend ghi giờ về, tự tính phí đón muộn sau 17:30 và báo phụ huynh.
+  Future<(ParentPickupRecognitionResult?, String)> confirmPickupReview({
+    required String classId,
+    required String reviewId,
+    required PickupReviewCandidate person,
+    required Uint8List photoBytes,
+  }) async {
+    try {
+      final form = FormData.fromMap({
+        'reviewId': reviewId,
+        'studentId': person.studentId,
+        'personType': person.personType,
+        if (person.guardianId != null) 'guardianId': person.guardianId,
+        'photo': MultipartFile.fromBytes(photoBytes, filename: 'parent_pickup.jpg'),
+      });
+      final res = await _dio.post(
+        ApiEndpoints.teacherPickupManualPickup(classId),
+        data: form,
+        options: Options(receiveTimeout: const Duration(seconds: 45)),
+      );
+      final result = ParentPickupRecognitionResult.fromJson(res.data as Map<String, dynamic>);
+      if (result.checkoutSuccess && result.studentId != null) {
+        _markCheckedOut(result.studentId!, result.checkoutTime);
+        loadStudents(classId);
+      }
+      return (result, result.message);
+    } catch (e) {
+      log('confirmPickupReview error: $e');
+      return (null, _apiMessage(e, 'Không bàn giao được. Vui lòng thử lại.'));
+    }
+  }
+
+  /// 6B (đúng người) – chọn người đón: quét không khớp, cô xem ảnh đăng ký và xác nhận đúng người.
+  Future<(bool, String)> confirmPickupFaceManually(String verificationId) async {
+    try {
+      final res = await _dio.post(ApiEndpoints.teacherPickupManualConfirm(verificationId));
+      return (true, (res.data as Map<String, dynamic>)['message']?.toString() ?? '');
+    } catch (e) {
+      log('confirmPickupFaceManually error: $e');
+      return (false, _apiMessage(e, 'Không xác nhận được. Vui lòng quét lại.'));
+    }
+  }
+
+  /// 6B (không đúng người) → 7B: gửi cảnh báo người lạ cho BGH và phụ huynh.
+  /// Truyền [reviewId] (quét cả lớp) hoặc [verificationId] (chọn người đón).
+  Future<(PickupStrangerAlert?, String)> raisePickupStrangerAlert({
+    String? classId,
+    String? reviewId,
+    String? verificationId,
+    String? studentId,
+    Uint8List? photoBytes,
+  }) async {
+    try {
+      final form = FormData.fromMap({
+        if (classId != null) 'classId': classId,
+        if (reviewId != null) 'reviewId': reviewId,
+        if (verificationId != null) 'verificationId': verificationId,
+        if (studentId != null) 'studentId': studentId,
+        if (photoBytes != null) 'photo': MultipartFile.fromBytes(photoBytes, filename: 'stranger.jpg'),
+      });
+      final res = await _dio.post(
+        ApiEndpoints.teacherPickupStrangerAlert,
+        data: form,
+        options: Options(receiveTimeout: const Duration(seconds: 30)),
+      );
+      final alert = PickupStrangerAlert.fromJson(res.data as Map<String, dynamic>);
+      return (alert, alert.message);
+    } catch (e) {
+      log('raisePickupStrangerAlert error: $e');
+      return (null, _apiMessage(e, 'Không gửi được cảnh báo. Hãy giữ bé tại lớp và gọi BGH.'));
+    }
+  }
+
   /// Trả trẻ cho phụ huynh / người đón thường xuyên: ghi giờ trẻ rời lớp.
-  /// Ông bà, cô chú… cần faceVerificationId của lần quét mặt khớp; bố mẹ thì không (BR-022).
+  /// Mọi người đón (kể cả bố mẹ) cần faceVerificationId của lần quét mặt khớp,
+  /// hoặc lượt quét đã được cô xác nhận đúng người qua ảnh (BR-022).
   Future<(bool, String)> checkoutStudent(
     String studentId, {
     int? guardianId,

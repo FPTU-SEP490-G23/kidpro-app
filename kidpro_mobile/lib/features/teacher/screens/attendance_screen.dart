@@ -50,6 +50,8 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         return AppColors.late;
       case AttendanceStatus.onLeave:
         return AppColors.onLeave;
+      case AttendanceStatus.absentUnexcused:
+        return AppColors.absentUnexcused;
       case AttendanceStatus.notArrived:
         return AppColors.notArrived;
     }
@@ -62,7 +64,9 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       case AttendanceStatus.late:
         return 'Đi muộn';
       case AttendanceStatus.onLeave:
-        return 'Nghỉ phép';
+        return 'Vắng có phép';
+      case AttendanceStatus.absentUnexcused:
+        return 'Vắng không phép';
       case AttendanceStatus.notArrived:
         return 'Chưa đến';
     }
@@ -76,6 +80,8 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         return Icons.access_time_filled_rounded;
       case AttendanceStatus.onLeave:
         return Icons.event_busy_rounded;
+      case AttendanceStatus.absentUnexcused:
+        return Icons.cancel_rounded;
       case AttendanceStatus.notArrived:
         return Icons.radio_button_unchecked_rounded;
     }
@@ -179,7 +185,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
               children: [
                 const Icon(Icons.check_circle_outline, color: Colors.white),
                 const SizedBox(width: 8),
-                Text('Đã lưu sổ điểm danh ngày $dStr thành công!'),
+                Expanded(child: Text('Đã lưu sổ điểm danh ngày $dStr thành công!')),
               ],
             ),
             backgroundColor: AppColors.success,
@@ -392,6 +398,21 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: _StatCard(
+                    title: 'Vắng KP',
+                    count: teacherProv.absentUnexcusedCount,
+                    color: AppColors.absentUnexcused,
+                    icon: Icons.cancel_rounded,
+                    isSelected: _filterStatus == AttendanceStatus.absentUnexcused,
+                    onTap: () => setState(() {
+                      _filterStatus = _filterStatus == AttendanceStatus.absentUnexcused
+                          ? null
+                          : AttendanceStatus.absentUnexcused;
+                    }),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _StatCard(
                     title: 'Chưa đến',
                     count: teacherProv.notArrivedCount,
                     color: AppColors.notArrived,
@@ -504,6 +525,13 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                   color: AppColors.onLeave,
                   isSelected: _filterStatus == AttendanceStatus.onLeave,
                   onSelected: () => setState(() => _filterStatus = AttendanceStatus.onLeave),
+                ),
+                const SizedBox(width: 6),
+                _FilterChip(
+                  label: 'Vắng không phép (${teacherProv.absentUnexcusedCount})',
+                  color: AppColors.absentUnexcused,
+                  isSelected: _filterStatus == AttendanceStatus.absentUnexcused,
+                  onSelected: () => setState(() => _filterStatus = AttendanceStatus.absentUnexcused),
                 ),
                 const SizedBox(width: 6),
                 _FilterChip(
@@ -841,7 +869,10 @@ class _StudentAttendanceCard extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Row(
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
@@ -858,17 +889,22 @@ class _StudentAttendanceCard extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            if (student.checkInTime != null && student.checkInTime!.isNotEmpty) ...[
-                              const SizedBox(width: 6),
-                              Icon(Icons.schedule_rounded, size: 13, color: Colors.grey.shade600),
-                              const SizedBox(width: 2),
-                              Text(
-                                student.checkInTime!,
-                                style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                            if (student.checkInTime != null && student.checkInTime!.isNotEmpty)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.schedule_rounded, size: 13, color: Colors.grey.shade600),
+                                  const SizedBox(width: 2),
+                                  Text(
+                                    // Backend trả dạng HH:mm:ss.ffffff → chỉ hiện HH:mm
+                                    student.checkInTime!.length >= 5
+                                        ? student.checkInTime!.substring(0, 5)
+                                        : student.checkInTime!,
+                                    style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                                  ),
+                                ],
                               ),
-                            ],
-                            if (student.checkInMethod == 'AI_FACE_RECOGNITION') ...[
-                              const SizedBox(width: 6),
+                            if (student.checkInMethod == 'AI_FACE_RECOGNITION')
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                                 decoration: BoxDecoration(
@@ -880,7 +916,6 @@ class _StudentAttendanceCard extends StatelessWidget {
                                   style: TextStyle(fontSize: 10, color: Colors.purple.shade700),
                                 ),
                               ),
-                            ],
                           ],
                         ),
                       ],
@@ -955,9 +990,9 @@ class _StudentAttendanceCard extends StatelessWidget {
                     ),
                     _QuickStatusButton(
                       label: 'Vắng',
-                      color: AppColors.notArrived,
-                      isSelected: student.status == AttendanceStatus.notArrived,
-                      onTap: () => onStatusChanged(AttendanceStatus.notArrived),
+                      color: AppColors.absentUnexcused,
+                      isSelected: student.status == AttendanceStatus.absentUnexcused,
+                      onTap: () => onStatusChanged(AttendanceStatus.absentUnexcused),
                     ),
                   ],
                 ),
@@ -1252,10 +1287,10 @@ class _StudentDetailSheetState extends State<_StudentDetailSheet> {
                 ),
                 const SizedBox(width: 8),
                 _StatusSelectTile(
-                  label: 'Chưa đến',
-                  color: AppColors.notArrived,
-                  isSelected: _status == AttendanceStatus.notArrived,
-                  onTap: () => setState(() => _status = AttendanceStatus.notArrived),
+                  label: 'Vắng KP',
+                  color: AppColors.absentUnexcused,
+                  isSelected: _status == AttendanceStatus.absentUnexcused,
+                  onTap: () => setState(() => _status = AttendanceStatus.absentUnexcused),
                 ),
               ],
             ),

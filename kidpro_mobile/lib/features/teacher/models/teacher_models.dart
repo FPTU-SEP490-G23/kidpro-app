@@ -1,7 +1,11 @@
 /// Teacher models matching KidPro backend entities and DTOs.
 library;
 
-enum AttendanceStatus { present, late, onLeave, notArrived }
+import 'package:kidpro_mobile/core/models/pickup_models.dart';
+
+/// onLeave = vắng có phép (ABSENT_WITH_LEAVE), absentUnexcused = vắng không phép (ABSENT_WITHOUT_LEAVE),
+/// notArrived = chưa điểm danh.
+enum AttendanceStatus { present, late, onLeave, absentUnexcused, notArrived }
 
 class TeacherStudent {
   final String id;
@@ -63,6 +67,12 @@ class TeacherStudent {
         upper == 'ABSENT_PERMITTED' ||
         upper == 'ABSENT_WITH_LEAVE') {
       return AttendanceStatus.onLeave;
+    }
+    // Đơn nghỉ gửi từ 08:00 ngày nghỉ (hoặc bị từ chối) -> backend tự đánh vắng không phép
+    if (upper == 'ABSENT_WITHOUT_LEAVE' ||
+        upper == 'ABSENT_UNPERMITTED' ||
+        upper == 'ABSENT') {
+      return AttendanceStatus.absentUnexcused;
     }
     return AttendanceStatus.notArrived;
   }
@@ -373,6 +383,12 @@ class ParentPickupRecognitionResult {
   final bool alreadyCheckedOut;
   final String? checkoutTime;
   final String message;
+  // Bước 6–7: đón sau 17:30 thì hệ thống tự tính phí đón muộn
+  final int? lateMinutes;
+  final double? lateFeeAmount;
+  // Bước 4B: không nhận diện được → ảnh người đón hợp lệ để cô đối chiếu
+  final String? reviewId;
+  final List<PickupReviewCandidate> reviewCandidates;
 
   const ParentPickupRecognitionResult({
     required this.matched,
@@ -393,6 +409,10 @@ class ParentPickupRecognitionResult {
     required this.alreadyCheckedOut,
     this.checkoutTime,
     required this.message,
+    this.lateMinutes,
+    this.lateFeeAmount,
+    this.reviewId,
+    this.reviewCandidates = const [],
   });
 
   factory ParentPickupRecognitionResult.fromJson(Map<String, dynamic> json) {
@@ -415,6 +435,12 @@ class ParentPickupRecognitionResult {
       alreadyCheckedOut: json['alreadyCheckedOut'] as bool? ?? false,
       checkoutTime: json['checkoutTime']?.toString(),
       message: json['message'] as String? ?? '',
+      lateMinutes: (json['lateMinutes'] as num?)?.toInt(),
+      lateFeeAmount: (json['lateFeeAmount'] as num?)?.toDouble(),
+      reviewId: json['reviewId'] as String?,
+      reviewCandidates: (json['reviewCandidates'] as List? ?? [])
+          .map((e) => PickupReviewCandidate.fromJson(e as Map<String, dynamic>))
+          .toList(),
     );
   }
 }
@@ -726,6 +752,9 @@ class TeacherLeaveRequestItem {
   final String status; // PENDING, APPROVED, REJECTED
   final bool mealRefundEligible;
 
+  /// Thời điểm phụ huynh gửi đơn (căn cứ mốc 08:00).
+  final DateTime? submittedAt;
+
   const TeacherLeaveRequestItem({
     required this.id,
     required this.studentId,
@@ -735,7 +764,18 @@ class TeacherLeaveRequestItem {
     required this.reason,
     required this.status,
     this.mealRefundEligible = false,
+    this.submittedAt,
   });
+
+  static DateTime? _parseDateTime(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is String) return DateTime.tryParse(raw);
+    if (raw is List && raw.length >= 3) {
+      int at(int i) => i < raw.length ? (raw[i] as num).toInt() : 0;
+      return DateTime(at(0), at(1), at(2), at(3), at(4), at(5));
+    }
+    return null;
+  }
 
   factory TeacherLeaveRequestItem.fromJson(Map<String, dynamic> json) {
     final rawId = json['leaveRequestId'] ?? json['id'];
@@ -754,6 +794,7 @@ class TeacherLeaveRequestItem {
           json['mealRefundEligible'] as bool? ??
           json['eligibleForMealRefund'] as bool? ??
           false,
+      submittedAt: _parseDateTime(json['submittedAt']),
     );
   }
 }

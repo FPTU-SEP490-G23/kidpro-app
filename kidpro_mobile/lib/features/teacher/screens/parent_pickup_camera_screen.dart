@@ -1,20 +1,26 @@
 import 'dart:async';
-import 'dart:io';
-import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
-import 'package:image/image.dart' as img;
 import 'package:provider/provider.dart';
 
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
+import 'package:kidpro_mobile/core/models/pickup_models.dart';
 import 'package:kidpro_mobile/core/widgets/auth_network_image.dart';
 import 'package:kidpro_mobile/features/teacher/models/teacher_models.dart';
 import 'package:kidpro_mobile/features/teacher/providers/teacher_provider.dart';
+import 'package:kidpro_mobile/features/teacher/widgets/liveness_scan_view.dart';
+import 'package:kidpro_mobile/features/teacher/widgets/pickup_face_check.dart';
 
-/// Màn hình quét mặt phụ huynh đón trẻ (G5-UC-04, BR-022)
-/// AI tự động đối chiếu khuôn mặt người đón với danh sách phụ huynh của lớp,
-/// cho phép đón con và ghi nhận giờ về (check-out) vào Attendance.
+/// Màn hình quét mặt người đón trẻ buổi chiều (G5-UC-04, BR-022), theo sơ đồ
+/// Afternoon Pickup Attendance & Security Verification:
+/// 1. Cô quét mặt người đón → 2. AI xác thực → 3. Đủ điều kiện?
+///   - Có: 4. Cô bàn giao → 5. Ghi điểm danh → 6/7. Sau 17:30 tự tính phí muộn → 9. Báo phụ huynh.
+///   - Không: 4B. Hệ thống gửi ảnh người đón hợp lệ → 5B. Cô xem ảnh → 6B. Đúng người?
+///       - Đúng: về bước 4.
+///       - Không: 7B. Gửi cảnh báo → 8B. Cô giữ bé an toàn, gọi xác minh → 9. Báo phụ huynh.
+///
+/// Phần camera dùng [LivenessScanView] – y hệt màn điểm danh học sinh đến lớp
+/// (Tìm mặt → Mở mắt → Chớp mắt + quay đầu theo thử thách → Xác thực).
 class ParentPickupCameraScreen extends StatefulWidget {
   final String classId;
   final String className;
@@ -29,431 +35,74 @@ class ParentPickupCameraScreen extends StatefulWidget {
   State<ParentPickupCameraScreen> createState() => _ParentPickupCameraScreenState();
 }
 
-class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  List<CameraDescription> _cameras = [];
-  CameraController? _cameraController;
-  int _selectedCameraIndex = 0;
-  bool _isCameraInitialized = false;
-  bool _isCameraError = false;
+class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen> {
+  final _scanKey = GlobalKey<LivenessScanViewState>();
+  int _cameraCount = 0;
 
-  late FaceDetector _faceDetector;
-  bool _isDetecting = false;
-  bool _isProcessing = false;
-
-  // Liveness / Trigger state
-  bool _faceInFrame = false;
-  // Liveness: phải thấy mắt mở -> nhắm -> mở (chớp mắt 80-1800 ms) mới chụp, chống dùng ảnh in/màn hình
-  bool _sawEyesOpen = false;
-  DateTime? _eyesClosedAt;
-  // Thời điểm phát hiện khuôn mặt vào khung hình
-  DateTime? _faceDetectedTime;
-  bool _livenessPassed = false;
   // Ảnh đã chụp của lần nhận diện gần nhất, dùng lại khi cô giáo bấm xác nhận bàn giao
   Uint8List? _lastPhotoBytes;
   bool _confirming = false;
-  String _statusMessage = 'Hướng camera về phía phụ huynh đến đón';
 
-  late AnimationController _animCtrl;
   Timer? _autoResetTimer;
   ParentPickupRecognitionResult? _lastResult;
 
-  static final Map<DeviceOrientation, int> _orientations = {
-    DeviceOrientation.portraitUp: 0,
-    DeviceOrientation.landscapeLeft: 90,
-    DeviceOrientation.portraitDown: 180,
-    DeviceOrientation.landscapeRight: 270,
-  };
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-
-    _animCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1000),
-    )..repeat(reverse: true);
-
-    _faceDetector = FaceDetector(
-      options: FaceDetectorOptions(
-        enableClassification: true,
-        performanceMode: FaceDetectorMode.fast,
-        minFaceSize: 0.15,
-      ),
-    );
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _initCameras();
-    });
-  }
+  // 4B → 6B: ảnh người đón hợp lệ để cô đối chiếu
+  List<PickupReviewCandidate> _reviewCandidates = [];
+  String? _reviewStudentId;
+  String? _reviewStudentName;
+  bool _reviewBusy = false;
+  // 7B → 8B: đã báo động người lạ
+  PickupStrangerAlert? _alert;
 
   @override
   void dispose() {
     _autoResetTimer?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
-    _animCtrl.dispose();
-    _stopAndDisposeCamera();
-    _faceDetector.close();
     super.dispose();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    final CameraController? controller = _cameraController;
-    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
-      if (controller != null && controller.value.isInitialized) {
-        _stopAndDisposeCamera();
-      }
-    } else if (state == AppLifecycleState.resumed) {
-      if (_cameraController == null || !_cameraController!.value.isInitialized) {
-        if (_cameras.isNotEmpty && mounted) {
-          _setupCameraController(_cameras[_selectedCameraIndex]);
-        }
-      }
-    }
-  }
-
-  Uint8List _compressImage(Uint8List rawBytes) {
-    try {
-      final decoded = img.decodeImage(rawBytes);
-      if (decoded == null) return rawBytes;
-
-      img.Image processed = decoded;
-      const int maxDim = 1024;
-      if (decoded.width > maxDim || decoded.height > maxDim) {
-        if (decoded.width >= decoded.height) {
-          processed = img.copyResize(decoded, width: maxDim);
-        } else {
-          processed = img.copyResize(decoded, height: maxDim);
-        }
-      }
-
-      final compressed = img.encodeJpg(processed, quality: 80);
-      return Uint8List.fromList(compressed);
-    } catch (e) {
-      return rawBytes;
-    }
-  }
-
-  Future<void> _stopAndDisposeCamera() async {
-    try {
-      if (_cameraController != null) {
-        if (_cameraController!.value.isStreamingImages) {
-          await _cameraController!.stopImageStream();
-        }
-        await _cameraController!.dispose();
-        _cameraController = null;
-      }
-    } catch (e) {
-      debugPrint('Error disposing camera: $e');
-    }
-  }
-
-  Future<void> _initCameras() async {
-    try {
-      _cameras = await availableCameras();
-      if (_cameras.isEmpty) {
-        setState(() {
-          _isCameraError = true;
-          _statusMessage = 'Không tìm thấy camera trên thiết bị.';
-        });
-        return;
-      }
-
-      // Mặc định chọn camera sau để giáo viên quay về phía phụ huynh
-      int initialIndex = _cameras.indexWhere((c) => c.lensDirection == CameraLensDirection.back);
-      if (initialIndex < 0) initialIndex = 0;
-      _selectedCameraIndex = initialIndex;
-
-      await _setupCameraController(_cameras[_selectedCameraIndex]);
-    } catch (e) {
-      debugPrint('Error getting cameras: $e');
-      setState(() {
-        _isCameraError = true;
-        _statusMessage = 'Lỗi camera.';
-      });
-    }
-  }
-
-  Future<void> _setupCameraController(CameraDescription camera) async {
-    await _stopAndDisposeCamera();
-
-    ImageFormatGroup formatGroup = Platform.isAndroid ? ImageFormatGroup.nv21 : ImageFormatGroup.bgra8888;
-    CameraController controller = CameraController(
-      camera,
-      ResolutionPreset.medium,
-      enableAudio: false,
-      imageFormatGroup: formatGroup,
-    );
-
-    try {
-      await controller.initialize();
-    } catch (_) {
-      controller = CameraController(
-        camera,
-        ResolutionPreset.medium,
-        enableAudio: false,
-        imageFormatGroup: ImageFormatGroup.yuv420,
-      );
-      await controller.initialize();
-    }
-
-    _cameraController = controller;
-    if (!mounted) return;
-
-    setState(() {
-      _isCameraInitialized = true;
-      _isCameraError = false;
-      _statusMessage = 'Hướng camera về phía phụ huynh để nhận diện';
-    });
-
-    await controller.startImageStream(_processCameraImage);
-  }
-
-  Future<void> _toggleCamera() async {
-    if (_cameras.length <= 1) return;
-    _selectedCameraIndex = (_selectedCameraIndex + 1) % _cameras.length;
-    setState(() {
-      _isCameraInitialized = false;
-    });
-    await _setupCameraController(_cameras[_selectedCameraIndex]);
-  }
-
-  void _processCameraImage(CameraImage image) async {
-    if (_isDetecting || _isProcessing || _lastResult != null) return;
-    _isDetecting = true;
-
-    try {
-      final inputImage = _inputImageFromCameraImage(image);
-      if (inputImage == null) return;
-
-      final faces = await _faceDetector.processImage(inputImage);
-      if (!mounted) return;
-
-      if (faces.isEmpty) {
-        if (_faceInFrame) {
-          setState(() {
-            _faceInFrame = false;
-            _sawEyesOpen = false;
-            _eyesClosedAt = null;
-            _livenessPassed = false;
-            _statusMessage = 'Hướng camera về phía phụ huynh';
-          });
-        }
-        return;
-      }
-
-      // Tìm khuôn mặt lớn nhất
-      final face = faces.reduce((curr, next) =>
-          (curr.boundingBox.width * curr.boundingBox.height) >
-                  (next.boundingBox.width * next.boundingBox.height)
-              ? curr
-              : next);
-
-      final left = face.leftEyeOpenProbability;
-      final right = face.rightEyeOpenProbability;
-      if (left == null || right == null) return;
-      final avg = (left + right) / 2;
-      final bool eyesOpen = avg > 0.45 || left > 0.5 || right > 0.5;
-      final bool eyesClosed = avg < 0.35 && left < 0.3 && right < 0.3;
-
-      if (!_faceInFrame) {
-        setState(() {
-          _faceInFrame = true;
-          _sawEyesOpen = false;
-          _eyesClosedAt = null;
-          _livenessPassed = false;
-          _statusMessage = 'Đã thấy phụ huynh! Vui lòng chớp mắt để xác thực...';
-        });
-        return;
-      }
-
-      // Kiểm tra người thật bằng một lần chớp mắt
-      if (!_livenessPassed) {
-        if (eyesOpen && _eyesClosedAt == null) {
-          _sawEyesOpen = true;
-        } else if (eyesClosed && _sawEyesOpen && _eyesClosedAt == null) {
-          _eyesClosedAt = DateTime.now();
-        } else if (eyesOpen && _eyesClosedAt != null) {
-          final blinkMs = DateTime.now().difference(_eyesClosedAt!).inMilliseconds;
-          if (blinkMs >= 80 && blinkMs <= 1800) {
-            _livenessPassed = true;
-            setState(() => _statusMessage = 'Đã xác thực người thật. Đang chụp...');
-          } else {
-            _eyesClosedAt = null;
-          }
-        }
-        return;
-      }
-
-      if (eyesOpen) {
-        _triggerCaptureAndVerify();
-      }
-    } catch (e) {
-      debugPrint('Face detection error: $e');
-    } finally {
-      _isDetecting = false;
-    }
-  }
-
-  Uint8List _yuv420ToNv21(CameraImage image) {
-    if (image.planes.length == 1) return image.planes.first.bytes;
-
-    final int width = image.width;
-    final int height = image.height;
-    final int ySize = width * height;
-    final int uvSize = width * height ~/ 2;
-    final Uint8List nv21 = Uint8List(ySize + uvSize);
-
-    nv21.setRange(0, ySize, image.planes[0].bytes);
-
-    if (image.planes.length >= 3) {
-      final Uint8List uPlane = image.planes[1].bytes;
-      final Uint8List vPlane = image.planes[2].bytes;
-      final int uvRowStride = image.planes[1].bytesPerRow;
-      final int uvPixelStride = image.planes[1].bytesPerPixel ?? 2;
-
-      int uvIndex = ySize;
-      final int halfHeight = height ~/ 2;
-      final int halfWidth = width ~/ 2;
-
-      for (int row = 0; row < halfHeight; row++) {
-        for (int col = 0; col < halfWidth; col++) {
-          final int pIndex = row * uvRowStride + col * uvPixelStride;
-          if (pIndex < vPlane.length && pIndex < uPlane.length && uvIndex + 1 < nv21.length) {
-            nv21[uvIndex++] = vPlane[pIndex];
-            nv21[uvIndex++] = uPlane[pIndex];
-          }
-        }
-      }
-    }
-    return nv21;
-  }
-
-  InputImage? _inputImageFromCameraImage(CameraImage image) {
-    if (_cameraController == null) return null;
-    final camera = _cameras[_selectedCameraIndex];
-    final sensorOrientation = camera.sensorOrientation;
-
-    InputImageRotation? rotation;
-    if (Platform.isIOS) {
-      rotation = InputImageRotationValue.fromRawValue(sensorOrientation);
-    } else if (Platform.isAndroid) {
-      var compensation = _orientations[_cameraController!.value.deviceOrientation] ?? 0;
-      if (camera.lensDirection == CameraLensDirection.front) {
-        compensation = (sensorOrientation + compensation) % 360;
-      } else {
-        compensation = (sensorOrientation - compensation + 360) % 360;
-      }
-      rotation = InputImageRotationValue.fromRawValue(compensation);
-    }
-    rotation ??= InputImageRotationValue.fromRawValue(sensorOrientation);
-    if (rotation == null) return null;
-
-    final bytes = _yuv420ToNv21(image);
-    return InputImage.fromBytes(
-      bytes: bytes,
-      metadata: InputImageMetadata(
-        size: Size(image.width.toDouble(), image.height.toDouble()),
-        rotation: rotation,
-        format: Platform.isAndroid ? InputImageFormat.nv21 : InputImageFormat.bgra8888,
-        bytesPerRow: image.planes.first.bytesPerRow,
-      ),
-    );
-  }
-
-  Future<void> _triggerCaptureAndVerify() async {
-    if (_isProcessing) return;
-    setState(() {
-      _isProcessing = true;
-      _statusMessage = 'Đang nhận diện phụ huynh & kiểm tra quyền đón...';
-    });
-    HapticFeedback.mediumImpact();
+  /// Ảnh đã qua kiểm tra người thật → gửi backend nhận diện người đón trong lớp
+  Future<void> _onCaptured(LivenessCaptureResult capture) async {
+    _lastPhotoBytes = capture.bytes;
+    final provider = context.read<TeacherProvider>();
 
     // Watchdog dài hơn thời gian chờ mạng (45 s) để không reset khi request cũ còn chạy
     _autoResetTimer?.cancel();
     _autoResetTimer = Timer(const Duration(seconds: 50), () {
-      if (mounted && _isProcessing) {
-        setState(() {
-          _isProcessing = false;
-          _statusMessage = 'Hết thời gian chờ phản hồi. Đang thử lại...';
-        });
-        _resetForNextParent();
-      }
+      if (mounted && _lastResult == null) _resetForNextParent();
     });
 
-    final provider = context.read<TeacherProvider>();
+    // Chỉ nhận diện; việc bàn giao bé phải do cô giáo bấm xác nhận
+    final (result, errorMsg) = await provider.recognizeParentPickup(
+      classId: widget.classId,
+      photoBytes: capture.bytes,
+      autoCheckout: false,
+      challengeId: capture.challengeId,
+      turnAction: capture.turnAction,
+    );
+    if (!mounted) return;
+    _autoResetTimer?.cancel();
 
-    try {
-      if (_cameraController == null || !_cameraController!.value.isInitialized) {
-        throw Exception('Camera chưa sẵn sàng');
-      }
-
-      if (_cameraController!.value.isStreamingImages) {
-        try {
-          await _cameraController!.stopImageStream();
-        } catch (_) {}
-      }
-
-      final XFile photo = await _cameraController!.takePicture();
-      final bytes = await photo.readAsBytes();
-      final compressed = _compressImage(bytes);
-      _lastPhotoBytes = compressed;
-
-      // Chỉ nhận diện; việc bàn giao bé phải do cô giáo bấm xác nhận
-      final (result, errorMsg) = await provider.recognizeParentPickup(
-            classId: widget.classId,
-            photoBytes: compressed,
-            autoCheckout: false,
-          );
-
-      if (!mounted) return;
-
-      if (result != null) {
-        if (result.matched) {
-          HapticFeedback.heavyImpact();
-        } else {
-          HapticFeedback.vibrate();
-        }
-        setState(() {
-          _lastResult = result;
-          _isProcessing = false;
-        });
-
-        // Tự động reset sau 4s nếu không khớp để cô giáo tiếp tục quét
-        if (!result.matched) {
-          _autoResetTimer?.cancel();
-          _autoResetTimer = Timer(const Duration(seconds: 4), () {
-            if (mounted && _lastResult != null && !_lastResult!.matched) {
-              _resetForNextParent();
-            }
-          });
-        }
+    if (result != null) {
+      if (result.matched) {
+        HapticFeedback.heavyImpact();
       } else {
-        setState(() {
-          _isProcessing = false;
-          _statusMessage = errorMsg;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(errorMsg), backgroundColor: AppColors.error),
-        );
-        _autoResetTimer?.cancel();
-        _autoResetTimer = Timer(const Duration(seconds: 3), () {
-          if (mounted) _resetForNextParent();
-        });
+        HapticFeedback.vibrate();
       }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isProcessing = false;
-          _statusMessage = 'Lỗi chụp ảnh: $e';
-        });
-        _autoResetTimer?.cancel();
-        _autoResetTimer = Timer(const Duration(seconds: 2), () {
-          if (mounted) _resetForNextParent();
-        });
-      }
+      // Không khớp: KHÔNG tự quét lại; chờ cô đối chiếu ảnh (4B → 6B)
+      setState(() {
+        _lastResult = result;
+        _reviewCandidates = result.matched ? [] : result.reviewCandidates;
+        _reviewStudentId = null;
+        _reviewStudentName = null;
+        _alert = null;
+      });
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(errorMsg), backgroundColor: AppColors.error, duration: const Duration(seconds: 2)),
+      );
+      _autoResetTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted) _resetForNextParent();
+      });
     }
   }
 
@@ -480,28 +129,137 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen>
     ));
   }
 
-  void _resetForNextParent() async {
+  /// 6B (đúng người): cô đã đối chiếu ảnh đăng ký với người thật → 4. bàn giao.
+  Future<void> _confirmCandidate(PickupReviewCandidate c) async {
+    final reviewId = _lastResult?.reviewId;
+    final bytes = _lastPhotoBytes;
+    if (reviewId == null || bytes == null || _reviewBusy) return;
+
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xác nhận đúng người?'),
+        content: Text('Người đang đứng trước mặt đúng là ${c.relationship ?? 'người đón'} ${c.personName} '
+            '(như ảnh đã đăng ký) và cô bàn giao bé ${c.studentName}?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Xem lại')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Đúng, bàn giao')),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+
+    setState(() => _reviewBusy = true);
+    final (result, msg) = await context.read<TeacherProvider>().confirmPickupReview(
+          classId: widget.classId,
+          reviewId: reviewId,
+          person: c,
+          photoBytes: bytes,
+        );
+    if (!mounted) return;
+    setState(() {
+      _reviewBusy = false;
+      if (result != null) {
+        _lastResult = result;
+        _reviewCandidates = [];
+      }
+    });
+    final ok = result != null && result.checkoutSuccess;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(ok ? 'Đã bàn giao bé ${result.studentName ?? ''} lúc ${result.checkoutTime ?? ''}' : msg),
+      backgroundColor: ok ? AppColors.success : AppColors.error,
+    ));
+  }
+
+  /// 5B: cô chọn bé mà người này nói đến đón để xem ảnh người đón đã đăng ký của bé.
+  Future<void> _pickStudentForReview() async {
+    final provider = context.read<TeacherProvider>();
+    final waiting = provider.students
+        .where((s) =>
+            (s.status == AttendanceStatus.present || s.status == AttendanceStatus.late) &&
+            (s.checkOutTime == null || s.checkOutTime!.isEmpty))
+        .toList();
+    final student = await showModalBottomSheet<TeacherStudent>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => ListView(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text('Người này đến đón bé nào?', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          ),
+          if (waiting.isEmpty)
+            const Padding(padding: EdgeInsets.all(16), child: Text('Không còn bé nào chờ đón.')),
+          ...waiting.map((s) => ListTile(
+                leading: const Icon(Icons.child_care_rounded),
+                title: Text(s.fullName),
+                onTap: () => Navigator.pop(ctx, s),
+              )),
+        ],
+      ),
+    );
+    if (student == null || !mounted) return;
+
+    setState(() => _reviewBusy = true);
+    final (persons, msg) = await provider.loadPickupPersons(student.id);
+    if (!mounted) return;
+    final withPhoto = (persons ?? [])
+        .where((p) => p.faceRegistered && p.facePhotoUrl != null)
+        .map((p) => PickupReviewCandidate.fromPerson(p, studentId: student.id, studentName: student.fullName))
+        .toList();
+    setState(() {
+      _reviewBusy = false;
+      _reviewStudentId = student.id;
+      _reviewStudentName = student.fullName;
+      if (persons != null) _reviewCandidates = withPhoto;
+    });
+    if (persons == null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: AppColors.error));
+    }
+  }
+
+  /// 6B (không đúng người) → 7B: gửi cảnh báo; 8B: cô giữ bé an toàn và gọi xác minh.
+  Future<void> _raiseAlert() async {
+    final reviewId = _lastResult?.reviewId;
+    if (reviewId == null || _reviewBusy) return;
+    final studentIds = _reviewCandidates.map((c) => c.studentId).toSet();
+    final studentId = _reviewStudentId ?? (studentIds.length == 1 ? studentIds.first : null);
+
+    setState(() => _reviewBusy = true);
+    final (alert, msg) = await context.read<TeacherProvider>().raisePickupStrangerAlert(
+          classId: widget.classId,
+          reviewId: reviewId,
+          studentId: studentId,
+          photoBytes: _lastPhotoBytes,
+        );
+    if (!mounted) return;
+    HapticFeedback.heavyImpact();
+    setState(() {
+      _reviewBusy = false;
+      _alert = alert;
+    });
+    if (alert == null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: AppColors.error));
+    }
+  }
+
+  static String _vnd(double amount) =>
+      amount.round().toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => '.');
+
+  void _resetForNextParent() {
     _autoResetTimer?.cancel();
     setState(() {
+      _reviewCandidates = [];
+      _reviewStudentId = null;
+      _reviewStudentName = null;
+      _reviewBusy = false;
+      _alert = null;
       _lastResult = null;
-      _faceInFrame = false;
-      _sawEyesOpen = false;
-      _eyesClosedAt = null;
-      _livenessPassed = false;
       _lastPhotoBytes = null;
-      _isProcessing = false;
-      _statusMessage = 'Hướng camera về phía phụ huynh tiếp theo';
+      _confirming = false;
     });
-
-    try {
-      if (_cameraController != null &&
-          _cameraController!.value.isInitialized &&
-          !_cameraController!.value.isStreamingImages) {
-        await _cameraController!.startImageStream(_processCameraImage);
-      }
-    } catch (e) {
-      debugPrint('Error restarting stream: $e');
-    }
+    _scanKey.currentState?.reset();
   }
 
   @override
@@ -512,13 +270,7 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen>
             (s.status == AttendanceStatus.present || s.status == AttendanceStatus.late) &&
             (s.checkOutTime == null || s.checkOutTime!.isEmpty))
         .length;
-
-    Color borderColor = Colors.white38;
-    if (_lastResult != null) {
-      borderColor = _lastResult!.matched ? AppColors.success : AppColors.error;
-    } else if (_faceInFrame) {
-      borderColor = Colors.cyanAccent;
-    }
+    final result = _lastResult;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -534,121 +286,30 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen>
           ],
         ),
         actions: [
-          if (_cameras.length > 1)
+          if (_cameraCount > 1)
             IconButton(
               icon: const Icon(Icons.flip_camera_ios, color: Colors.white),
-              tooltip: 'Đổi camera',
-              onPressed: _toggleCamera,
+              tooltip: 'Đổi camera trước/sau',
+              onPressed: () => _scanKey.currentState?.toggleCamera(),
             ),
         ],
       ),
-      body: Column(
-        children: [
-          // 1. LIVE CAMERA VIEWPORT & KHUNG QUÉT MẶT PHỤ HUYNH
-          Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (_isCameraInitialized && _cameraController != null)
-                  Center(
-                    child: CameraPreview(_cameraController!),
-                  )
-                else if (_isCameraError)
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(_statusMessage, style: const TextStyle(color: Colors.white70), textAlign: TextAlign.center),
-                    ),
-                  )
-                else
-                  const Center(
-                    child: CircularProgressIndicator(color: Colors.white),
-                  ),
-
-                // Oval scanning overlay
-                Center(
-                  child: AnimatedBuilder(
-                    animation: _animCtrl,
-                    builder: (context, child) {
-                      final double scale = 1.0 + (_animCtrl.value * 0.02);
-                      return Transform.scale(
-                        scale: scale,
-                        child: Container(
-                          width: 250,
-                          height: 330,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.rectangle,
-                            borderRadius: BorderRadius.circular(125),
-                            border: Border.all(color: borderColor, width: 3.5),
-                            boxShadow: [
-                              BoxShadow(
-                                color: borderColor.withValues(alpha: 0.3),
-                                blurRadius: 18,
-                                spreadRadius: 2,
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-
-                // Thanh trạng thái phía trên
-                Positioned(
-                  top: 16,
-                  left: 20,
-                  right: 20,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: Colors.white24),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (_isProcessing)
-                          const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        else
-                          Icon(
-                            _faceInFrame ? Icons.face_rounded : Icons.camera_alt_outlined,
-                            size: 16,
-                            color: _faceInFrame ? Colors.cyanAccent : Colors.white70,
-                          ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            _statusMessage,
-                            style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // 2. KẾT QUẢ NHẬN DIỆN & BÀN GIAO CON
-          if (_lastResult != null)
-            _buildResultCard(_lastResult!)
-          else
-            _buildManualActionBar(),
-        ],
+      body: LivenessScanView(
+        key: _scanKey,
+        onCaptured: _onCaptured,
+        onReset: _resetForNextParent,
+        onCameraCountChanged: (n) {
+          if (mounted) setState(() => _cameraCount = n);
+        },
+        resultPanel: result == null ? null : _buildResultCard(result),
+        resultColor: result == null ? null : (result.matched ? AppColors.success : AppColors.error),
       ),
     );
   }
 
   Widget _buildResultCard(ParentPickupRecognitionResult result) {
     final bool isSuccess = result.matched;
+    if (!isSuccess) return _buildReviewPanel(result);
     final int percentMatch = result.similarity != null ? (result.similarity! * 100).toInt() : 0;
 
     return Container(
@@ -805,6 +466,18 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen>
                             'Giờ rời lớp: ${result.checkoutTime}',
                             style: const TextStyle(color: Colors.white70, fontSize: 11),
                           ),
+                        // 6 → 7: đón sau 17:30, hệ thống tự tính phí đón muộn
+                        if ((result.lateFeeAmount ?? 0) > 0)
+                          Text(
+                            'Đón muộn ${result.lateMinutes ?? 0} phút – phí ${_vnd(result.lateFeeAmount!)}đ',
+                            style: const TextStyle(color: Colors.orangeAccent, fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                        // 9. Đã gửi thông báo cho phụ huynh
+                        if (result.checkoutSuccess)
+                          const Text(
+                            'Đã gửi thông báo cho phụ huynh',
+                            style: TextStyle(color: Colors.white54, fontSize: 11),
+                          ),
                       ],
                     ),
                   ),
@@ -861,28 +534,168 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen>
     );
   }
 
-  Widget _buildManualActionBar() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-      color: Colors.black,
-      child: SafeArea(
-        top: false,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.white12,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.arrow_back_ios_rounded, size: 16),
-              label: const Text('Quay lại'),
-            ),
-          ],
+  /// 4B → 5B → 6B: không nhận diện được, cô đối chiếu ảnh người đón hợp lệ;
+  /// 7B → 8B: không đúng người thì báo động, giữ bé và gọi xác minh.
+  Widget _buildReviewPanel(ParentPickupRecognitionResult result) {
+    final alert = _alert;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.62),
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: const Color(0xFF2E0F0F),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border.all(color: AppColors.error, width: 1.5),
         ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    if (_lastPhotoBytes != null)
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.memory(_lastPhotoBytes!, width: 52, height: 64, fit: BoxFit.cover),
+                      ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            alert != null ? 'Đã báo động người lạ' : 'Không nhận diện được người đón',
+                            style: const TextStyle(color: AppColors.error, fontSize: 16, fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            alert != null
+                                ? 'KHÔNG bàn giao. Giữ bé an toàn tại lớp và gọi xác minh với bố mẹ.'
+                                : result.message,
+                            style: const TextStyle(color: Colors.white70, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                if (alert != null) ...[
+                  // 8B. Giữ bé an toàn & gọi xác minh (9. phụ huynh đã nhận thông báo)
+                  CallParentsCard(title: alert.message, parents: alert.contacts),
+                  const SizedBox(height: 12),
+                  _outlinedButton(Icons.qr_code_scanner_rounded, 'Quét người đón tiếp theo', _resetForNextParent),
+                ] else ...[
+                  Text(
+                    _reviewStudentName != null
+                        ? 'Ảnh người đón đã đăng ký của bé $_reviewStudentName:'
+                        : 'Ảnh người đón hợp lệ giống nhất – đối chiếu với người đang đứng trước mặt:',
+                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  if (_reviewBusy && _reviewCandidates.isEmpty)
+                    const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(color: Colors.white)))
+                  else if (_reviewCandidates.isEmpty)
+                    Text(
+                      _reviewStudentName != null
+                          ? 'Bé $_reviewStudentName chưa có người đón nào đăng ký ảnh nên không thể đối chiếu. '
+                              'Không bàn giao: giữ bé và gọi bố mẹ.'
+                          : 'Không có ảnh nào gần giống. Hãy chọn bé mà người này nói đến đón để xem ảnh người đón đã đăng ký.',
+                      style: const TextStyle(color: Colors.orangeAccent, fontSize: 12.5),
+                    )
+                  else
+                    ..._reviewCandidates.map(_buildCandidateTile),
+                  TextButton.icon(
+                    onPressed: _reviewBusy ? null : _pickStudentForReview,
+                    icon: const Icon(Icons.manage_search_rounded, color: Colors.lightBlueAccent),
+                    label: const Text('Chọn bé để xem người đón đã đăng ký',
+                        style: TextStyle(color: Colors.lightBlueAccent)),
+                  ),
+                  const SizedBox(height: 4),
+                  SizedBox(
+                    height: 46,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.error,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: _reviewBusy ? null : _raiseAlert,
+                      icon: const Icon(Icons.gpp_bad_rounded, size: 20),
+                      label: const Text('Không đúng người – Báo động', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _outlinedButton(Icons.refresh_rounded, 'Quét lại', _reviewBusy ? null : _resetForNextParent),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCandidateTile(PickupReviewCandidate c) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(14)),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: (c.photoUrl != null && c.photoUrl!.isNotEmpty)
+                ? AuthNetworkImage(url: c.photoUrl!, width: 64, height: 80, fit: BoxFit.cover)
+                : Container(width: 64, height: 80, color: Colors.white12,
+                    child: const Icon(Icons.person_rounded, color: Colors.white)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${c.relationship ?? 'Người đón'}: ${c.personName}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5)),
+                const SizedBox(height: 2),
+                Text('Đón bé: ${c.studentName}',
+                    style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                if (c.percent != null)
+                  Text('AI: giống ${c.percent}%', style: const TextStyle(color: Colors.white54, fontSize: 11)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.success,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: _reviewBusy ? null : () => _confirmCandidate(c),
+            child: const Text('Đúng\nngười', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _outlinedButton(IconData icon, String label, VoidCallback? onPressed) {
+    return SizedBox(
+      height: 44,
+      child: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: Colors.white,
+          side: const BorderSide(color: Colors.white38),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        onPressed: onPressed,
+        icon: Icon(icon, size: 18),
+        label: Text(label),
       ),
     );
   }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/features/teacher/providers/teacher_provider.dart';
@@ -101,7 +102,7 @@ class _LeaveRequestReviewScreenState extends State<LeaveRequestReviewScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Duyệt Đơn Xin Nghỉ Học'),
+        title: const Text('Đơn Xin Nghỉ Học'),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
@@ -112,7 +113,7 @@ class _LeaveRequestReviewScreenState extends State<LeaveRequestReviewScreen> {
       body: prov.loading
           ? const Center(child: CircularProgressIndicator())
           : requests.isEmpty
-              ? const Center(child: Text('Không có đơn xin nghỉ học nào cần xử lý.'))
+              ? const Center(child: Text('Chưa có đơn xin nghỉ học nào.'))
               : ListView.builder(
                   padding: const EdgeInsets.all(16),
                   itemCount: requests.length,
@@ -150,7 +151,7 @@ class _LeaveRequestReviewScreenState extends State<LeaveRequestReviewScreen> {
                                     ),
                                   ),
                                   child: Text(
-                                    isPending ? 'CHỜ DUYỆT' : (isApproved ? 'ĐÃ DUYỆT' : 'TỪ CHỐI'),
+                                    isPending ? 'CHỜ DUYỆT' : (isApproved ? 'ĐÃ GHI NHẬN' : 'TỪ CHỐI'),
                                     style: TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.bold,
@@ -173,6 +174,19 @@ class _LeaveRequestReviewScreenState extends State<LeaveRequestReviewScreen> {
                                 ),
                               ],
                             ),
+                            if (item.submittedAt != null) ...[
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  const Icon(Icons.schedule, size: 16, color: Colors.grey),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Gửi lúc: ${DateFormat('HH:mm dd/MM/yyyy').format(item.submittedAt!)}',
+                                    style: const TextStyle(fontSize: 13, color: Colors.black87),
+                                  ),
+                                ],
+                              ),
+                            ],
                             const SizedBox(height: 6),
                             Text(
                               'Lý do: ${item.reason}',

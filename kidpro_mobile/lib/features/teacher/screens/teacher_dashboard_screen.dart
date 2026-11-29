@@ -94,7 +94,14 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
     final teacherProv = context.watch<TeacherProvider>();
     final alertsCount = teacherProv.strangerAlerts.length;
     final pendingMedCount = teacherProv.medications.where((m) => m.isPending).length;
-    final pendingLeaveCount = teacherProv.leaveRequests.where((l) => l.status == 'PENDING').length;
+    // Đơn nghỉ không cần duyệt nữa -> đếm số bé nghỉ HÔM NAY để giáo viên nắm bắt
+    final todayStr = DateTime.now().toIso8601String().split('T').first;
+    final pendingLeaveCount = teacherProv.leaveRequests
+        .where((l) =>
+            l.status != 'REJECTED' &&
+            l.startDate.compareTo(todayStr) <= 0 &&
+            l.endDate.compareTo(todayStr) >= 0)
+        .length;
 
     return Scaffold(
       backgroundColor: AppColors.scaffoldLight,
@@ -870,7 +877,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Đơn xin nghỉ: $leaves đơn phụ huynh chờ duyệt',
+                          'Hôm nay có $leaves bé xin nghỉ học',
                           style: const TextStyle(
                             color: Color(0xFF1E40AF),
                             fontWeight: FontWeight.bold,
@@ -879,7 +886,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                         ),
                         const SizedBox(height: 2),
                         const Text(
-                          'Duyệt trước 08:30 để bếp kịp cắt suất ăn',
+                          'Đã tự điểm danh vắng theo đơn - chạm để xem chi tiết',
                           style: TextStyle(color: Color(0xFF2563EB), fontSize: 11),
                         ),
                       ],
@@ -1239,8 +1246,8 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
       ));
       widgets.add(const SizedBox(height: 10));
       widgets.add(_ModernActionCard(
-        title: 'Duyệt Đơn Xin Nghỉ Học Của Phụ Huynh',
-        subtitle: 'Duyệt trước 08:30; hoàn tiền ăn nếu PH nộp trước 7h (gói cả ngày) / 8h (gói trưa-xế)',
+        title: 'Đơn Xin Nghỉ Học Của Phụ Huynh',
+        subtitle: 'Tự ghi nhận khi PH gửi: trước 08:00 vắng có phép (trừ tiền ăn), từ 08:00 vắng không phép',
         tag: 'G10-UC-09',
         icon: Icons.assignment_turned_in_rounded,
         color: const Color(0xFF0284C7),

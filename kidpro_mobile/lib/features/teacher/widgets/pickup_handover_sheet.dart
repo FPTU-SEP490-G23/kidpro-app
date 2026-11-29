@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
@@ -7,10 +9,12 @@ import 'package:kidpro_mobile/features/teacher/models/teacher_models.dart';
 import 'package:kidpro_mobile/features/teacher/providers/teacher_provider.dart';
 import 'package:kidpro_mobile/features/teacher/widgets/pickup_face_check.dart';
 
-/// Trả trẻ (G5-UC-04, BR-022): chọn người đến đón.
-/// - Bố mẹ / người giám hộ chính: bấm "Bàn giao".
-/// - Ông bà, cô chú, anh chị đã đăng ký mặt: quét mặt, khớp thì tự động bàn giao.
-/// - Chưa đăng ký mặt / không khớp: không được bàn giao, hướng dẫn gọi bố mẹ.
+/// Trả trẻ buổi chiều (G5-UC-04, BR-022) theo sơ đồ Afternoon Pickup Attendance & Security Verification.
+/// Mọi người đón, kể cả bố mẹ, đều phải quét mặt:
+/// 1–3. Quét mặt → khớp thì bàn giao luôn (4).
+/// 4B–6B. Không khớp → cô đối chiếu ảnh đăng ký: đúng người thì bàn giao,
+/// không đúng thì báo động (7B), giữ bé an toàn và gọi xác minh (8B).
+/// Chưa đăng ký ảnh: không có gì để đối chiếu, không bàn giao, gọi bố mẹ.
 /// Trả về thông báo thành công, hoặc null nếu giáo viên đóng bảng.
 Future<String?> showPickupHandoverSheet(BuildContext context, TeacherStudent student) {
   return showModalBottomSheet<String>(
@@ -36,12 +40,14 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
   String? _loadError;
   PickupPerson? _selected;
   PickupFaceVerification? _face;
+  Uint8List? _scannedPhoto;
+  PickupStrangerAlert? _alert;
   bool _submitting = false;
   String? _submitError;
 
   /// Bố mẹ của bé để giáo viên gọi khi không được bàn giao.
   List<({String name, String? phone})> get _parentContacts => (_persons ?? [])
-      .where((p) => !p.faceRequired)
+      .where((p) => p.parentContact)
       .map((p) => (name: '${p.relationship ?? 'Phụ huynh'} ${p.fullName}', phone: p.phoneNumber))
       .toList();
 
@@ -65,6 +71,8 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
     setState(() {
       _selected = person;
       _face = null;
+      _scannedPhoto = null;
+      _alert = null;
       _submitError = null;
     });
   }
@@ -72,10 +80,53 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
   void _onFaceResult(PickupFaceVerification? result) {
     setState(() {
       _face = result;
+      _alert = null;
       _submitError = null;
     });
-    // Khuôn mặt khớp: tự động bàn giao
+    // 3 (Yes): khuôn mặt khớp → 4. tự động bàn giao
     if (result != null && result.matched) _handover();
+  }
+
+  /// 6B (Yes): cô đối chiếu ảnh đăng ký, xác nhận đúng người → bàn giao.
+  Future<void> _confirmByPhoto() async {
+    final face = _face;
+    if (face == null || _submitting) return;
+    setState(() {
+      _submitting = true;
+      _submitError = null;
+    });
+    final (ok, message) = await context.read<TeacherProvider>().confirmPickupFaceManually(face.verificationId);
+    if (!mounted) return;
+    if (!ok) {
+      setState(() {
+        _submitting = false;
+        _submitError = message;
+      });
+      return;
+    }
+    setState(() => _submitting = false);
+    await _handover();
+  }
+
+  /// 6B (No) → 7B: gửi cảnh báo người lạ; 8B: giữ bé, gọi xác minh.
+  Future<void> _raiseAlert() async {
+    final face = _face;
+    if (face == null || _submitting) return;
+    setState(() {
+      _submitting = true;
+      _submitError = null;
+    });
+    final (alert, message) = await context.read<TeacherProvider>().raisePickupStrangerAlert(
+          verificationId: face.verificationId,
+          studentId: widget.student.id,
+          photoBytes: _scannedPhoto,
+        );
+    if (!mounted) return;
+    setState(() {
+      _submitting = false;
+      _alert = alert;
+      _submitError = alert == null ? message : null;
+    });
   }
 
   Future<void> _handover() async {
@@ -88,7 +139,7 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
     final (success, message) = await context.read<TeacherProvider>().checkoutStudent(
           widget.student.id,
           guardianId: person.isGuardian ? person.guardianId : null,
-          faceVerificationId: person.faceRequired ? _face?.verificationId : null,
+          faceVerificationId: _face?.verificationId,
         );
     if (!mounted) return;
     if (success) {
@@ -138,60 +189,20 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
   }
 
   List<Widget> _buildHandoverStep(PickupPerson person) {
-    // Bố mẹ: bàn giao trực tiếp
-    if (!person.faceRequired) {
-      return [
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: AppColors.success.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.success.withValues(alpha: 0.4)),
-          ),
-          child: Row(
-            children: [
-              const Icon(Icons.verified_user_rounded, color: AppColors.success),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  '${person.relationship ?? 'Phụ huynh'} của bé: bàn giao trực tiếp, không cần quét mặt.',
-                  style: const TextStyle(fontSize: 13),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        SizedBox(
-          height: 52,
-          child: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-            onPressed: _submitting ? null : _handover,
-            icon: _submitting
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                : const Icon(Icons.how_to_reg_rounded),
-            label: const Text('Bàn giao', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          ),
-        ),
-      ];
-    }
-
-    // Ông bà, cô chú… chưa đăng ký mặt: không được đón
+    // Chưa đăng ký ảnh khuôn mặt (kể cả bố mẹ): không quét/đối chiếu được nên không bàn giao
     if (!person.faceRegistered) {
       return [
         CallParentsCard(
-          title: '${person.fullName} chưa đăng ký khuôn mặt nên không được đón bé.',
+          title: '${person.fullName} chưa đăng ký ảnh khuôn mặt nên không thể xác minh để đón bé. '
+              'Phụ huynh cần đăng ký ảnh trên app.',
           parents: _parentContacts,
         ),
       ];
     }
 
-    // Ông bà, cô chú… đã đăng ký mặt: quét mặt, khớp thì tự động bàn giao
+    // 1. Quét mặt → 3. khớp thì tự động bàn giao; không khớp thì cô đối chiếu ảnh (4B–6B)
     final face = _face;
+    final alert = _alert;
     return [
       PickupFaceCheck(
         key: ValueKey(person.key),
@@ -200,6 +211,7 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
         personName: person.fullName,
         guardianId: person.guardianId,
         onResult: _onFaceResult,
+        onCaptured: (bytes) => _scannedPhoto = bytes,
       ),
       if (face != null && face.matched && _submitting) ...[
         const SizedBox(height: 14),
@@ -212,13 +224,30 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
           ],
         ),
       ],
-      if (face != null && !face.matched) ...[
+      // 5B → 6B: xem ảnh đăng ký (ở khung trên) và quyết định
+      if (face != null && !face.matched && face.hasReference && alert == null) ...[
+        const SizedBox(height: 14),
+        ManualReviewButtons(
+          question: 'Đối chiếu "Ảnh đã đăng ký" với người đang đứng trước mặt: '
+              'có đúng là ${person.fullName} không?',
+          busy: _submitting,
+          onValid: _confirmByPhoto,
+          onInvalid: _raiseAlert,
+        ),
+      ],
+      if (face != null && !face.matched && !face.hasReference) ...[
         const SizedBox(height: 14),
         CallParentsCard(
-          title: face.hasReference
-              ? 'Khuôn mặt không khớp với ảnh đã đăng ký của ${person.fullName}.'
-              : '${person.fullName} chưa có ảnh khuôn mặt hợp lệ.',
+          title: '${person.fullName} chưa có ảnh khuôn mặt hợp lệ để đối chiếu.',
           parents: _parentContacts,
+        ),
+      ],
+      // 7B → 8B: đã báo động, giữ bé an toàn và gọi xác minh
+      if (alert != null) ...[
+        const SizedBox(height: 14),
+        CallParentsCard(
+          title: alert.message,
+          parents: alert.contacts.isNotEmpty ? alert.contacts : _parentContacts,
         ),
       ],
       if (face == null) ...[
@@ -287,10 +316,7 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
   Widget _personBadge(PickupPerson p) {
     final String label;
     final Color color;
-    if (!p.faceRequired) {
-      label = 'Bàn giao\ntrực tiếp';
-      color = AppColors.success;
-    } else if (p.faceRegistered) {
+    if (p.faceRegistered) {
       label = 'Quét mặt';
       color = const Color(0xFF7C3AED);
     } else {
