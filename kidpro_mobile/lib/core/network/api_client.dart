@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:kidpro_mobile/core/storage/secure_storage_helper.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
@@ -9,12 +8,11 @@ class ApiClient {
   late final Dio dio;
 
   /// Ưu tiên `--dart-define=BASE_URL=...` (compile-time flag),
-  /// hoặc `http://<ip>:8080` (thiết bị thật qua Wi-Fi),
-  /// mặc định 10.0.2.2 cho Android Emulator (trỏ về localhost của máy tính).
+  /// mặc định trỏ về server http://52.62.16.130:8080.
   static const _envBaseUrl = String.fromEnvironment('BASE_URL');
   static String get defaultHostUrl => _envBaseUrl.isNotEmpty
       ? _envBaseUrl
-      : (Platform.isAndroid ? 'http://10.0.2.2:8080' : 'http://127.0.0.1:8080');
+      : 'http://52.62.16.130:8080';
 
   String get baseUrl => dio.options.baseUrl;
   String get currentBaseUrl => dio.options.baseUrl;
@@ -50,15 +48,7 @@ class ApiClient {
   Future<void> init() async => _loadSavedBaseUrl();
 
   Future<void> _loadSavedBaseUrl() async {
-    final saved = await SecureStorageHelper.getCustomBaseUrl();
-    if (saved != null &&
-        saved.isNotEmpty &&
-        !saved.contains('192.168.') &&
-        !saved.contains('10.0.2.2')) {
-      dio.options.baseUrl = saved;
-    } else {
-      dio.options.baseUrl = defaultHostUrl;
-    }
+    dio.options.baseUrl = defaultHostUrl;
   }
 
   Future<void> updateBaseUrl(String newUrl) async {

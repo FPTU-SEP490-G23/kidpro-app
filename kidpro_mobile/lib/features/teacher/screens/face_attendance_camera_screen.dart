@@ -14,15 +14,11 @@ import 'package:kidpro_mobile/core/network/api_client.dart';
 import 'package:kidpro_mobile/core/storage/secure_storage_helper.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/features/teacher/providers/teacher_provider.dart';
-import 'package:kidpro_mobile/features/teacher/utils/liveness_direction_mapper.dart';
 
 enum LivenessStep {
-  searchingFace, // Bước 1: Đang tìm khuôn mặt
-  faceDetected,  // Bước 2: Đã thấy mặt, kiểm tra mở mắt
-  waitingBlink,  // Bước 3: Mắt đã mở, đang đợi bé chớp mắt
-  eyesClosed,    // Bước 3b: Đang ghi nhận nhịp nhắm mắt
-  waitingTurn,   // Bước 3c: Thử thách xoay đầu từ server (Active Liveness - OPT-004)
-  passed,        // Bước 4: Xác thực người thật hoàn tất
+  searchingFace, // Bước 1: Đang tìm khuôn mặt bé
+  faceDetected,  // Bước 2: Đã thấy mặt bé, giữ ổn định để chụp
+  passed,        // Bước 3: Đang chụp và gửi nhận diện AI
 }
 
 class FaceAttendanceCameraScreen extends StatefulWidget {
@@ -48,17 +44,10 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
   late FaceDetector _faceDetector;
   bool _isDetecting = false;
 
-  // Liveness Detection State (4 bước tương tác trực quan)
+  // Auto-capture stabilization state (không cần chớp mắt hay quay đầu)
   LivenessStep _livenessStep = LivenessStep.searchingFace;
-  String _statusMessage = 'Vui lòng đưa mặt vào giữa khung camera';
-  DateTime? _blinkStartTime;
-  double? _leftEyeOpen;
-  double? _rightEyeOpen;
-
-  // Liveness Challenge Server-side State (OPT-004)
-  String? _activeChallengeId;
-  String? _activeChallengeAction; // 'TURN_LEFT' hoặc 'TURN_RIGHT'
-  Uint8List? _turnImageBytes;
+  String _statusMessage = 'Vui lòng đưa mặt bé vào giữa khung camera';
+  DateTime? _faceStableSince;
 
   // Animation & Processing
   late AnimationController _animCtrl;
@@ -67,23 +56,6 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
   Map<String, dynamic>? _lastResult;
   Uint8List? _capturedImageBytes;
   final ImagePicker _picker = ImagePicker();
-
-  Future<void> _fetchServerChallenge() async {
-    try {
-      final res = await ApiClient().dio.post(ApiEndpoints.faceChallenge);
-      if (res.data != null && res.data['challenge_id'] != null) {
-        if (mounted) {
-          setState(() {
-            _activeChallengeId = res.data['challenge_id'];
-            _activeChallengeAction = res.data['action'];
-          });
-          debugPrint('🛡️ [OPT-004] Nhận challenge liveness: id=$_activeChallengeId, action=$_activeChallengeAction');
-        }
-      }
-    } catch (e) {
-      debugPrint('ℹ️ Không thể nạp server challenge (có thể offline hoặc bypass): $e');
-    }
-  }
 
   static final Map<DeviceOrientation, int> _orientations = {
     DeviceOrientation.portraitUp: 0,
@@ -105,10 +77,10 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
       duration: const Duration(milliseconds: 1000),
     )..repeat(reverse: true);
 
-    // Khởi tạo ML Kit Face Detector: Bật phân loại mắt (Classification) & minFaceSize 0.15 để bắt mặt nhạy hơn
+    // Khởi tạo ML Kit Face Detector: chỉ cần phát hiện khuôn mặt nhanh, không phân loại mắt/cử chỉ
     _faceDetector = FaceDetector(
       options: FaceDetectorOptions(
-        enableClassification: true,
+        enableClassification: false,
         performanceMode: FaceDetectorMode.fast,
         minFaceSize: 0.15,
       ),
@@ -120,7 +92,6 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
       if (prov.students.isEmpty) {
         prov.loadStudents(prov.currentClassId);
       }
-      _fetchServerChallenge();
       _initCameras();
     });
   }
@@ -371,127 +342,39 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
     );
   }
 
-  /// Thuật toán 4 bước kiểm tra người thật (Liveness Check)
+  /// Phát hiện khuôn mặt bé ổn định trong khung rồi tự động chụp gửi AI (bỏ chớp mắt & quay trái/phải)
   void _analyzeLiveness(List<Face> faces) {
     if (faces.isEmpty) {
+      _faceStableSince = null;
       if (_livenessStep != LivenessStep.searchingFace) {
         setState(() {
           _livenessStep = LivenessStep.searchingFace;
-          _statusMessage = 'Vui lòng đưa mặt vào giữa khung camera';
-          _leftEyeOpen = null;
-          _rightEyeOpen = null;
+          _statusMessage = 'Vui lòng đưa mặt bé vào giữa khung camera';
         });
       }
       return;
     }
 
-    // Chọn khuôn mặt lớn nhất (trung tâm bé trước camera)
-    final face = faces.reduce((curr, next) =>
-        (curr.boundingBox.width * curr.boundingBox.height) >
-                (next.boundingBox.width * next.boundingBox.height)
-            ? curr
-            : next);
-
-    final left = face.leftEyeOpenProbability;
-    final right = face.rightEyeOpenProbability;
-
-    setState(() {
-      _leftEyeOpen = left;
-      _rightEyeOpen = right;
-    });
-
-    if (left == null || right == null) {
-      if (_livenessStep == LivenessStep.searchingFace) {
-        setState(() {
-          _livenessStep = LivenessStep.faceDetected;
-          _statusMessage = 'Đã thấy khuôn mặt, đang định vị mắt...';
-        });
-      }
+    if (_livenessStep == LivenessStep.passed) {
       return;
     }
 
-    // Tỷ lệ mở mắt trung bình và kiểm tra linh hoạt góc nghiêng
-    final double avgEye = (left + right) / 2.0;
-    final bool areEyesOpen = avgEye > 0.45 || left > 0.50 || right > 0.50;
-    final bool areEyesClosed = avgEye < 0.35 || left < 0.28 || right < 0.28;
+    final now = DateTime.now();
+    _faceStableSince ??= now;
 
-    switch (_livenessStep) {
-      case LivenessStep.searchingFace:
-      case LivenessStep.faceDetected:
-        if (areEyesOpen) {
-          setState(() {
-            _livenessStep = LivenessStep.waitingBlink;
-            _statusMessage = 'Bé hãy chớp mắt nhẹ một cái nhé! 😉';
-          });
-        } else {
-          setState(() {
-            _livenessStep = LivenessStep.faceDetected;
-            _statusMessage = 'Bé vui lòng mở to mắt nhìn vào camera';
-          });
-        }
-        break;
+    if (_livenessStep == LivenessStep.searchingFace) {
+      setState(() {
+        _livenessStep = LivenessStep.faceDetected;
+        _statusMessage = 'Đã thấy khuôn mặt bé! Giữ yên giây lát...';
+      });
+    }
 
-      case LivenessStep.waitingBlink:
-        if (areEyesClosed) {
-          _blinkStartTime = DateTime.now();
-          setState(() {
-            _livenessStep = LivenessStep.eyesClosed;
-            _statusMessage = 'Đang nhận diện nhịp nhắm mắt...';
-          });
-        }
-        break;
-
-      case LivenessStep.eyesClosed:
-        if (areEyesOpen) {
-          // Đo thời gian chớp mắt tự nhiên (80ms - 1800ms)
-          final durationMs = _blinkStartTime != null
-              ? DateTime.now().difference(_blinkStartTime!).inMilliseconds
-              : 0;
-
-          if (durationMs >= 80 && durationMs <= 1800) {
-            if (_activeChallengeAction != null && _activeChallengeAction!.isNotEmpty) {
-              // OPT-004: Chuyển sang bước quay đầu theo thử thách ngẫu nhiên từ server
-              setState(() {
-                _livenessStep = LivenessStep.waitingTurn;
-                _statusMessage = LivenessDirectionMapper.getInstructionMessage(_activeChallengeAction!);
-              });
-            } else {
-              setState(() {
-                _livenessStep = LivenessStep.passed;
-                _statusMessage = '✅ Đã xác thực người thật! Đang đối chiếu AI...';
-              });
-              _onLivenessPassed();
-            }
-          } else {
-            setState(() {
-              _livenessStep = LivenessStep.waitingBlink;
-              _statusMessage = 'Bé hãy chớp mắt tự nhiên nhé!';
-            });
-          }
-        }
-        break;
-
-      case LivenessStep.waitingTurn:
-        final yaw = face.headEulerAngleY ?? 0.0;
-        final isFront = _cameras.isNotEmpty &&
-            _cameras[_selectedCameraIndex].lensDirection == CameraLensDirection.front;
-        final isTurned = LivenessDirectionMapper.isTurnDirectionSatisfied(
-          action: _activeChallengeAction ?? '',
-          headEulerAngleY: yaw,
-          isFrontCamera: isFront,
-        );
-
-        if (isTurned) {
-          setState(() {
-            _livenessStep = LivenessStep.passed;
-            _statusMessage = '✅ Đã hoàn thành thử thách! Đang đối chiếu AI...';
-          });
-          _onLivenessPassed();
-        }
-        break;
-
-      case LivenessStep.passed:
-        break;
+    if (now.difference(_faceStableSince!).inMilliseconds >= 600) {
+      setState(() {
+        _livenessStep = LivenessStep.passed;
+        _statusMessage = '📸 Đang chụp và nhận diện khuôn mặt AI...';
+      });
+      _onLivenessPassed();
     }
   }
 
@@ -564,14 +447,7 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
           bytes,
           filename: 'face_checkin.jpg',
         ),
-        if (_turnImageBytes != null)
-          'turnFile': MultipartFile.fromBytes(
-            _turnImageBytes!,
-            filename: 'face_turn.jpg',
-          ),
         if (curClassId.isNotEmpty) 'classId': curClassId,
-        if (_activeChallengeId != null) 'challengeId': _activeChallengeId,
-        if (_activeChallengeAction != null) 'turnAction': _activeChallengeAction,
       });
 
       // OPT-003: Gọi trực tiếp Spring Boot Backend với Bearer JWT token tự động
@@ -592,17 +468,29 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
       }
 
       HapticFeedback.mediumImpact();
+      final resultStatus = data['status'];
+      final isSuccessStatus = resultStatus == 'PRESENT' || resultStatus == 'LATE';
       if (mounted) {
         setState(() {
           _lastResult = data;
           _isProcessing = false;
+          if (resultStatus == 'PRESENT') {
+            _statusMessage = '✅ Điểm danh thành công!';
+          } else if (resultStatus == 'LATE') {
+            _statusMessage = '⏰ Bé đến muộn — Đã ghi nhận điểm danh';
+          } else {
+            _statusMessage = data['message']?.toString() ?? 'Chưa nhận diện được khuôn mặt';
+          }
         });
 
         // Nếu không nhận diện được hoặc ảnh mờ: Tự động lên lịch reset sau 4s để cô giáo không cần chạm tay
-        if (data['status'] != 'PRESENT') {
+        if (!isSuccessStatus) {
           _autoResetTimer?.cancel();
           _autoResetTimer = Timer(const Duration(seconds: 4), () {
-            if (mounted && _lastResult != null && _lastResult!['status'] != 'PRESENT') {
+            if (mounted &&
+                _lastResult != null &&
+                _lastResult!['status'] != 'PRESENT' &&
+                _lastResult!['status'] != 'LATE') {
               _resetForNextStudent();
             }
           });
@@ -688,15 +576,11 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
     setState(() {
       _lastResult = null;
       _capturedImageBytes = null;
-      _turnImageBytes = null;
-      _activeChallengeId = null;
-      _activeChallengeAction = null;
+      _faceStableSince = null;
       _livenessStep = LivenessStep.searchingFace;
       _statusMessage = 'Bé vui lòng nhìn vào camera';
       _isProcessing = false;
     });
-
-    _fetchServerChallenge();
 
     try {
       if (_cameraController != null &&
@@ -722,48 +606,38 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
   }
 
   
-  /// Widget hiển thị 4 bước kiểm tra người thật tương tác trực quan
+  /// Widget hiển thị 2 bước nhận diện khuôn mặt AI gọn nhẹ
   Widget _buildLivenessStepper() {
     final bool step1Done = _livenessStep != LivenessStep.searchingFace;
-    final bool step2Done = _livenessStep == LivenessStep.waitingBlink ||
-        _livenessStep == LivenessStep.eyesClosed ||
-        _livenessStep == LivenessStep.passed;
-    final bool step3Done = _livenessStep == LivenessStep.eyesClosed || _livenessStep == LivenessStep.passed;
-    final bool step4Done = _livenessStep == LivenessStep.passed;
+    final bool step2Done = _livenessStep == LivenessStep.passed && _lastResult != null;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: const Color(0xEE111827),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white24),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: Row(
         children: [
-          Row(
-            children: [
-              Expanded(child: _buildStepItem(1, 'Tìm mặt', step1Done, _livenessStep == LivenessStep.searchingFace)),
-              _buildStepArrow(),
-              Expanded(child: _buildStepItem(2, 'Mở mắt', step2Done, _livenessStep == LivenessStep.faceDetected)),
-              _buildStepArrow(),
-              Expanded(child: _buildStepItem(3, 'Chớp mắt', step3Done, _livenessStep == LivenessStep.waitingBlink || _livenessStep == LivenessStep.eyesClosed)),
-              _buildStepArrow(),
-              Expanded(child: _buildStepItem(4, 'Xác thực', step4Done, _livenessStep == LivenessStep.passed)),
-            ],
-          ),
-          if (_leftEyeOpen != null && _rightEyeOpen != null && _lastResult == null) ...[
-            const SizedBox(height: 6),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _buildEyeProbChip('Mắt Trái', _leftEyeOpen!),
-                const SizedBox(width: 10),
-                _buildEyeProbChip('Mắt Phải', _rightEyeOpen!),
-              ],
+          Expanded(
+            child: _buildStepItem(
+              1,
+              'Định vị khuôn mặt bé',
+              step1Done,
+              _livenessStep == LivenessStep.searchingFace || _livenessStep == LivenessStep.faceDetected,
             ),
-          ],
+          ),
+          _buildStepArrow(),
+          Expanded(
+            child: _buildStepItem(
+              2,
+              'Chụp & Nhận diện AI',
+              step2Done,
+              _livenessStep == LivenessStep.passed && _lastResult == null,
+            ),
+          ),
         ],
       ),
     );
@@ -824,61 +698,27 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
     return const Icon(Icons.arrow_forward_ios, size: 12, color: Colors.white24);
   }
 
-  Widget _buildEyeProbChip(String label, double prob) {
-    final bool isOpen = prob > 0.55;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: Colors.black45,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: isOpen ? Colors.greenAccent : Colors.orangeAccent,
-          width: 1,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            isOpen ? Icons.remove_red_eye : Icons.remove_red_eye_outlined,
-            size: 13,
-            color: isOpen ? Colors.greenAccent : Colors.orangeAccent,
-          ),
-          const SizedBox(width: 4),
-          Text(
-            '$label: ${(prob * 100).toInt()}%',
-            style: TextStyle(
-              color: isOpen ? Colors.greenAccent : Colors.orangeAccent,
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final status = _lastResult?['status'];
     final isPresent = status == 'PRESENT';
-    final isFailedOrUnknown = _lastResult != null && !isPresent;
+    final isLate = status == 'LATE';
+    final isRecognizedSuccess = isPresent || isLate;
+    final isFailedOrUnknown = _lastResult != null && !isRecognizedSuccess;
     final isBlurred = status == 'BLURRED';
 
-    // Viền khung tương tác đổi màu theo 4 bước
+    // Viền khung tương tác đổi màu theo trạng thái nhận diện
     Color borderColor = Colors.white38;
-    if (_livenessStep == LivenessStep.faceDetected) {
-      borderColor = Colors.cyanAccent;
-    } else if (_livenessStep == LivenessStep.waitingBlink) {
-      borderColor = Colors.lightBlueAccent;
-    } else if (_livenessStep == LivenessStep.eyesClosed) {
-      borderColor = Colors.amberAccent;
-    } else if (isPresent) {
+    if (isPresent) {
       borderColor = AppColors.success;
+    } else if (isLate) {
+      borderColor = AppColors.late;
     } else if (isFailedOrUnknown) {
       borderColor = isBlurred ? AppColors.warning : AppColors.strangerAlert;
-    } else if (_livenessStep == LivenessStep.passed) {
+    } else if (_livenessStep == LivenessStep.faceDetected) {
       borderColor = Colors.cyanAccent;
+    } else if (_livenessStep == LivenessStep.passed) {
+      borderColor = Colors.lightBlueAccent;
     }
 
     return Scaffold(
@@ -886,7 +726,7 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: const Text('AI Live Face & Blink Detection', style: TextStyle(fontSize: 16)),
+        title: const Text('Điểm danh khuôn mặt AI', style: TextStyle(fontSize: 16)),
         actions: [
           if (_cameras.length > 1)
             IconButton(
@@ -910,7 +750,7 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(
                   color: borderColor,
-                  width: _livenessStep == LivenessStep.passed || isPresent || isFailedOrUnknown ? 3.5 : 2.0,
+                  width: _livenessStep == LivenessStep.passed || isRecognizedSuccess || isFailedOrUnknown ? 3.5 : 2.0,
                 ),
               ),
               child: ClipRRect(
@@ -994,11 +834,11 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
                         },
                       ),
 
-                    // Hướng dẫn trạng thái dạng Badge động (Chống tràn viền)
+                    // Hướng dẫn trạng thái dạng Badge động (Chống tràn viền & tránh nút Quét lại)
                     Positioned(
                       top: 14,
                       left: 14,
-                      right: 14,
+                      right: (_livenessStep == LivenessStep.passed || _isProcessing || _lastResult != null) ? 106 : 14,
                       child: Center(
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
@@ -1013,9 +853,7 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
                               Icon(
                                 _livenessStep == LivenessStep.passed
                                     ? Icons.verified
-                                    : (_livenessStep == LivenessStep.eyesClosed
-                                        ? Icons.remove_red_eye_outlined
-                                        : Icons.face),
+                                    : Icons.face,
                                 color: borderColor,
                                 size: 16,
                               ),
@@ -1038,21 +876,24 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
                       ),
                     ),
 
-                    // RESULT SHEET (PRESENT - ĐIỂM DANH THÀNH CÔNG - Scroll & Responsive chống tràn viền)
-                    if (isPresent)
+                    // RESULT SHEET (PRESENT / LATE - ĐIỂM DANH THÀNH CÔNG - Scroll & Responsive chống tràn viền)
+                    if (isRecognizedSuccess)
                       Positioned(
                         bottom: 12,
                         left: 12,
                         right: 12,
                         child: Container(
                           constraints: BoxConstraints(
-                            maxHeight: MediaQuery.sizeOf(context).height * 0.45,
+                            maxHeight: MediaQuery.sizeOf(context).height * 0.48,
                           ),
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
                             color: const Color(0xEE111827),
                             borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: AppColors.success, width: 1.5),
+                            border: Border.all(
+                              color: isLate ? AppColors.late : AppColors.success,
+                              width: 1.5,
+                            ),
                           ),
                           child: SingleChildScrollView(
                             physics: const BouncingScrollPhysics(),
@@ -1062,13 +903,17 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
                               children: [
                                 Row(
                                   children: [
-                                    const Icon(Icons.check_circle, color: AppColors.success, size: 22),
+                                    Icon(
+                                      isLate ? Icons.access_time_filled_rounded : Icons.check_circle,
+                                      color: isLate ? AppColors.late : AppColors.success,
+                                      size: 22,
+                                    ),
                                     const SizedBox(width: 8),
-                                    const Expanded(
+                                    Expanded(
                                       child: Text(
-                                        'ĐIỂM DANH THÀNH CÔNG',
+                                        isLate ? 'BÉ ĐẾN MUỘN (ĐÃ ĐIỂM DANH)' : 'ĐIỂM DANH THÀNH CÔNG',
                                         style: TextStyle(
-                                          color: AppColors.success,
+                                          color: isLate ? AppColors.late : AppColors.success,
                                           fontWeight: FontWeight.bold,
                                           fontSize: 14,
                                         ),
@@ -1080,17 +925,43 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                       decoration: BoxDecoration(
-                                        color: AppColors.success.withValues(alpha: 0.2),
+                                        color: (isLate ? AppColors.late : AppColors.success).withValues(alpha: 0.2),
                                         borderRadius: BorderRadius.circular(6),
                                       ),
                                       child: Text(
-                                        'Khớp: ${((_lastResult!["confidence_score"] as num) * 100).toStringAsFixed(1)}%',
-                                        style: const TextStyle(color: AppColors.success, fontSize: 11, fontWeight: FontWeight.bold),
+                                        'Khớp: ${(((_lastResult!["confidence_score"] as num?) ?? 0) * 100).toStringAsFixed(1)}%',
+                                        style: TextStyle(
+                                          color: isLate ? AppColors.late : AppColors.success,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                        ),
                                       ),
                                     ),
                                   ],
                                 ),
                                 const Divider(color: Colors.white24, height: 14),
+                                if (_lastResult!['message'] != null && _lastResult!['message'].toString().isNotEmpty) ...[
+                                  Container(
+                                    width: double.infinity,
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: (isLate ? AppColors.late : AppColors.success).withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: (isLate ? AppColors.late : AppColors.success).withValues(alpha: 0.45),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      _lastResult!['message'].toString(),
+                                      style: TextStyle(
+                                        color: isLate ? Colors.orangeAccent : Colors.greenAccent,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                                 Row(
                                   children: [
                                     if (_capturedImageBytes != null) ...[
@@ -1171,8 +1042,8 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
                                     Expanded(
                                       child: Text(
                                         _lastResult!['liveness_verified'] == true
-                                            ? 'Xác thực người thật: Đã qua (Chớp mắt)'
-                                            : 'Xác thực: Chụp thủ công',
+                                            ? 'Phương thức: Nhận diện khuôn mặt AI tự động'
+                                            : 'Phương thức: Chụp khuôn mặt AI thủ công',
                                         style: TextStyle(
                                           color: _lastResult!['liveness_verified'] == true ? Colors.greenAccent : Colors.amberAccent,
                                           fontSize: 11,
@@ -1189,7 +1060,7 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
                                   height: 38,
                                   child: ElevatedButton.icon(
                                     style: ElevatedButton.styleFrom(
-                                      backgroundColor: AppColors.success,
+                                      backgroundColor: isLate ? AppColors.late : AppColors.success,
                                       foregroundColor: Colors.white,
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                       padding: const EdgeInsets.symmetric(horizontal: 12),
