@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/core/models/pickup_models.dart';
+import 'package:kidpro_mobile/core/widgets/auth_network_image.dart';
 import 'package:kidpro_mobile/features/teacher/models/teacher_models.dart';
 import 'package:kidpro_mobile/features/teacher/providers/teacher_provider.dart';
 import 'package:kidpro_mobile/features/teacher/screens/parent_pickup_camera_screen.dart';
@@ -40,7 +41,7 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
     _flashController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 600),
@@ -51,9 +52,15 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
       prov.loadStrangerAlerts();
       prov.loadStudents(prov.currentClassId);
       prov.loadLatePickups();
+      prov.loadLateCareAssignment();
+      prov.loadLateCareStudents();
     });
     _latePickupTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (mounted) context.read<TeacherProvider>().loadLatePickups();
+      if (mounted) {
+        final provider = context.read<TeacherProvider>();
+        provider.loadLatePickups();
+        if (provider.hasLateCareAssignment) provider.loadLateCareStudents();
+      }
     });
   }
 
@@ -291,6 +298,10 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
               icon: Icon(Icons.timer_outlined),
               text: 'Theo dõi Đón muộn',
             ),
+            const Tab(
+              icon: Icon(Icons.groups_2_rounded),
+              text: 'Nhận trẻ đón muộn',
+            ),
           ],
         ),
       ),
@@ -414,6 +425,7 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
 
           // ── Tab 4: Đón muộn tự động tính phí (G5-UC-05, BR-020) ──
           _buildLatePickupTab(),
+          _buildLateCareTab(),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -582,6 +594,81 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
             Text('${r.chargedHours} giờ', style: const TextStyle(fontSize: 11, color: Colors.grey)),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildLateCareTab() {
+    final provider = context.watch<TeacherProvider>();
+    if (!provider.hasLateCareAssignment) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Chức năng nhận trẻ đón muộn chỉ hiển thị dữ liệu khi bạn được phân công trực hôm nay.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+    if (provider.lateCareLoading && provider.lateCareStudents.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final waiting = provider.lateCareStudents.where((record) => record.isWaiting).toList();
+    return RefreshIndicator(
+      onRefresh: provider.loadLateCareStudents,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                'Danh sách chỉ gồm trẻ đang được đón muộn. Chọn trẻ để quét mặt người đón; người đón khẩn cấp tiếp tục xác minh bằng QR ở tab “Đón hộ”.',
+                style: TextStyle(height: 1.35),
+              ),
+            ),
+          ),
+          if (provider.lateCareError != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(provider.lateCareError!, style: const TextStyle(color: AppColors.error)),
+            ),
+          if (waiting.isEmpty && provider.lateCareError == null)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 48),
+              child: Center(child: Text('Hiện chưa có trẻ nào cần nhận trông muộn.')),
+            ),
+          ...waiting.map((record) => Card(
+                margin: const EdgeInsets.only(bottom: 10),
+                child: ListTile(
+                  leading: ClipRRect(
+                    borderRadius: BorderRadius.circular(28),
+                    child: record.studentPhotoUrl != null
+                        ? AuthNetworkImage(url: record.studentPhotoUrl!, width: 56, height: 56, fit: BoxFit.cover)
+                        : const CircleAvatar(child: Icon(Icons.child_care_rounded)),
+                  ),
+                  title: Text(record.studentName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text([
+                    if (record.className != null) record.className!,
+                    if (record.parentName != null) 'PH: ${record.parentName}',
+                  ].join(' · ')),
+                  trailing: const Icon(Icons.face_retouching_natural_rounded),
+                  onTap: () async {
+                    final student = TeacherStudent(
+                      id: record.studentId,
+                      fullName: record.studentName,
+                      avatarUrl: record.studentPhotoUrl,
+                      studentCode: record.studentCode,
+                      status: AttendanceStatus.present,
+                    );
+                    await _confirmCheckout(student);
+                    if (mounted) context.read<TeacherProvider>().loadLateCareStudents();
+                  },
+                ),
+              )),
+        ],
       ),
     );
   }

@@ -149,6 +149,8 @@ class ApiEndpoints {
 
   // Late Pickup & Progressive Fee (G5-UC-05, BR-020)
   static const latePickups = '/api/attendance/late-pickups'; // ?classId=&date=
+  static const teacherLateCareAssignment = '/api/teachers/late-care/assignment';
+  static const teacherLateCareStudents = '/api/teachers/late-care/students';
   static const latePickupRules = '/api/admin/late-pickup-rules';
 
   // Health Metrics (WHO) (G8-UC-03, BR-031)

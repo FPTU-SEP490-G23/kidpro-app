@@ -451,6 +451,8 @@ class LatePickupRecord {
   final String studentId;
   final String studentName;
   final String? studentCode;
+  final String? studentPhotoUrl;
+  final String? className;
   final String? parentName;
   final String? parentPhone;
 
@@ -467,6 +469,8 @@ class LatePickupRecord {
     required this.studentId,
     required this.studentName,
     this.studentCode,
+    this.studentPhotoUrl,
+    this.className,
     this.parentName,
     this.parentPhone,
     this.pickupTime,
@@ -482,6 +486,8 @@ class LatePickupRecord {
       studentId: (json['studentId'] ?? '').toString(),
       studentName: json['studentName'] as String? ?? 'Bé',
       studentCode: json['studentCode'] as String?,
+      studentPhotoUrl: json['studentPhotoUrl'] as String?,
+      className: json['className'] as String?,
       parentName: json['parentName'] as String?,
       parentPhone: json['parentPhone'] as String?,
       pickupTime: rawTime != null && rawTime.length >= 5

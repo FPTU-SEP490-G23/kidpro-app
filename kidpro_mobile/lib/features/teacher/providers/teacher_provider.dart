@@ -53,6 +53,14 @@ class TeacherProvider extends ChangeNotifier {
   // 3. Late Pickup state (G5-UC-05)
   List<LatePickupRecord> _latePickups = [];
   List<LatePickupRecord> get latePickups => _latePickups;
+  bool _hasLateCareAssignment = false;
+  bool get hasLateCareAssignment => _hasLateCareAssignment;
+  List<LatePickupRecord> _lateCareStudents = [];
+  List<LatePickupRecord> get lateCareStudents => _lateCareStudents;
+  String? _lateCareError;
+  String? get lateCareError => _lateCareError;
+  bool _lateCareLoading = false;
+  bool get lateCareLoading => _lateCareLoading;
 
   // 4. Health Metrics state (G8-UC-03)
   List<HealthMetricItem> _healthMetrics = [];
@@ -1201,6 +1209,7 @@ class TeacherProvider extends ChangeNotifier {
       notifyListeners();
       return;
     }
+
     try {
       final res = await _dio.get(
         ApiEndpoints.latePickups,
@@ -1219,6 +1228,36 @@ class TeacherProvider extends ChangeNotifier {
       _latePickupsError = _apiMessage(e, 'Không tải được danh sách đón muộn.');
     }
     notifyListeners();
+  }
+
+  Future<void> loadLateCareAssignment() async {
+    try {
+      final response = await _dio.get(ApiEndpoints.teacherLateCareAssignment);
+      _hasLateCareAssignment = response.data == true;
+    } catch (e) {
+      log('loadLateCareAssignment error: $e');
+      _hasLateCareAssignment = false;
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadLateCareStudents() async {
+    _lateCareLoading = true;
+    _lateCareError = null;
+    notifyListeners();
+    try {
+      final response = await _dio.get(ApiEndpoints.teacherLateCareStudents);
+      _lateCareStudents = (response.data as List? ?? [])
+          .map((item) => LatePickupRecord.fromJson(item as Map<String, dynamic>))
+          .toList();
+    } catch (e) {
+      log('loadLateCareStudents error: $e');
+      _lateCareError = _apiMessage(e, 'Không tải được danh sách trẻ trông muộn.');
+      _lateCareStudents = [];
+    } finally {
+      _lateCareLoading = false;
+      notifyListeners();
+    }
   }
 
   // ─────────────────────────────────────────────────────────────
