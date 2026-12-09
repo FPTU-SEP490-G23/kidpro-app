@@ -174,6 +174,7 @@ class ApiEndpoints {
   static const lessonPlans = '/api/academic/lesson-plans';
   static String lessonPlansByClass(String classId) =>
       '/api/academic/lesson-plans/class/$classId';
+  static const lessonPlanWeekContext = '/api/academic/lesson-plans/week-context';
 
   // Development Evaluations (G9-UC-04, BR-049)
   static const developmentEvaluations = '/api/academic/development-evaluations';

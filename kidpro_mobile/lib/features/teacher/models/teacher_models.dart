@@ -95,16 +95,19 @@ class StrangerAlert {
     this.resolutionNote,
   });
 
-  factory StrangerAlert.fromJson(Map<String, dynamic> json) => StrangerAlert(
-    id: (json['id'] ?? json['faceLogId'] ?? '') as String,
-    snapshotUrl: json['snapshotUrl'] as String? ?? json['photoUrl'] as String?,
-    detectedAt: json['timestamp'] != null
-        ? DateTime.parse(json['timestamp'] as String)
-        : DateTime.now(),
-    confidence: (json['confidence'] as num?)?.toDouble(),
-    isResolved: json['isResolved'] as bool? ?? false,
-    resolutionNote: json['resolutionNote'] as String?,
-  );
+  /// Backend (FaceLogResponseDto) trả `logId` (số), `createdAt`, `confidenceScore`, `photoUrl`,
+  /// `resolutionNotes`; vẫn đọc các tên cũ để tương thích.
+  factory StrangerAlert.fromJson(Map<String, dynamic> json) {
+    final rawTime = json['createdAt'] ?? json['timestamp'];
+    return StrangerAlert(
+      id: (json['logId'] ?? json['id'] ?? json['faceLogId'] ?? '').toString(),
+      snapshotUrl: json['snapshotUrl'] as String? ?? json['photoUrl'] as String?,
+      detectedAt: rawTime is String ? (DateTime.tryParse(rawTime) ?? DateTime.now()) : DateTime.now(),
+      confidence: ((json['confidenceScore'] ?? json['confidence']) as num?)?.toDouble(),
+      isResolved: json['isResolved'] as bool? ?? false,
+      resolutionNote: (json['resolutionNotes'] ?? json['resolutionNote']) as String?,
+    );
+  }
 }
 
 class MedicationTask {
@@ -612,41 +615,188 @@ class HealthIncident {
   }
 }
 
-// ── Lesson Plan (G9-UC-01, BR-053) ──
+// ── Kế hoạch giáo dục tuần (UC-68 / UC-69, BR-053) ──
 class WeeklyLessonPlan {
-  final int planId;
+  final String id;
   final String classId;
-  final int weekNumber;
+  final int weekNumber; // tuần năm học, cùng hệ số tuần với thời khóa biểu
+  final String? weekRange; // 16/11/2026 - 20/11/2026
   final String title;
-  final String status; // DRAFT, SUBMITTED, APPROVED, REJECTED
+  final String status; // DRAFT, PENDING (chờ BGH), APPROVED, REVISION_REQUESTED
+  final String? statusLabel;
+  final String? objectives;
+  final String? activities; // "Thứ 2: ...\nThứ 3: ..."
+  final String? materials;
   final String? fileUrl;
   final String? reviewComment;
+  final String? reviewerName;
+  final bool submittedLate;
+  final DateTime? submittedAt;
   final DateTime createdAt;
 
   const WeeklyLessonPlan({
-    required this.planId,
+    required this.id,
     required this.classId,
     required this.weekNumber,
+    this.weekRange,
     required this.title,
     required this.status,
+    this.statusLabel,
+    this.objectives,
+    this.activities,
+    this.materials,
     this.fileUrl,
     this.reviewComment,
+    this.reviewerName,
+    this.submittedLate = false,
+    this.submittedAt,
     required this.createdAt,
   });
 
-  factory WeeklyLessonPlan.fromJson(Map<String, dynamic> json) =>
-      WeeklyLessonPlan(
-        planId: (json['planId'] as num?)?.toInt() ?? 0,
-        classId: (json['classId'] ?? '').toString(),
-        weekNumber: (json['weekNumber'] as num?)?.toInt() ?? 1,
-        title: json['title'] as String? ?? 'Kế hoạch giáo dục tuần',
-        status: json['status'] as String? ?? 'SUBMITTED',
-        fileUrl: json['fileUrl'] as String?,
-        reviewComment: json['reviewComment'] as String?,
-        createdAt: json['createdAt'] != null
-            ? DateTime.parse(json['createdAt'] as String)
-            : DateTime.now(),
+  bool get isDraft => status == 'DRAFT';
+  bool get isPending => status == 'PENDING';
+  bool get isApproved => status == 'APPROVED';
+  bool get isRevision => status == 'REVISION_REQUESTED';
+
+  /// Bản nháp hoặc bị BGH trả lại thì giáo viên được sửa và nộp lại.
+  bool get editable => isDraft || isRevision;
+
+  /// Tách nội dung 5 ngày (Thứ 2 → Thứ 6) từ chuỗi activities đã lưu.
+  List<String> get dayActivities {
+    final result = List<String>.filled(5, '');
+    final lines = (activities ?? '').split('\n');
+    for (var i = 0; i < lines.length && i < 5; i++) {
+      result[i] = lines[i].replaceFirst(RegExp(r'^Thứ\s*[2-6]\s*:\s*'), '').trim();
+    }
+    return result;
+  }
+
+  factory WeeklyLessonPlan.fromJson(Map<String, dynamic> json) {
+    DateTime? parse(dynamic v) => v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
+    return WeeklyLessonPlan(
+      id: (json['id'] ?? '').toString(),
+      classId: (json['classId'] ?? '').toString(),
+      weekNumber: (json['weekNumber'] as num?)?.toInt() ?? 1,
+      weekRange: json['weekRange'] as String?,
+      title: json['title'] as String? ?? 'Kế hoạch giáo dục tuần',
+      status: (json['status'] as String? ?? 'PENDING').toUpperCase(),
+      statusLabel: json['statusLabel'] as String?,
+      objectives: json['objectives'] as String?,
+      activities: json['activities'] as String?,
+      materials: json['materials'] as String?,
+      fileUrl: json['fileUrl'] as String?,
+      reviewComment: json['reviewComment'] as String?,
+      reviewerName: json['reviewerName'] as String?,
+      submittedLate: json['submittedLate'] == true,
+      submittedAt: parse(json['submittedAt']),
+      createdAt: parse(json['createdAt']) ?? DateTime.now(),
+    );
+  }
+}
+
+/// Một tiết trong thời khóa biểu tuần đã ban hành.
+class TimetableSlot {
+  final String dayOfWeek; // MONDAY..FRIDAY
+  final String startTime; // HH:mm
+  final String endTime;
+  final String activityName;
+  final String? teacherName;
+
+  const TimetableSlot({
+    required this.dayOfWeek,
+    required this.startTime,
+    required this.endTime,
+    required this.activityName,
+    this.teacherName,
+  });
+
+  static String _hm(dynamic v) {
+    final s = (v ?? '').toString();
+    return s.length >= 5 ? s.substring(0, 5) : s;
+  }
+
+  factory TimetableSlot.fromJson(Map<String, dynamic> json) => TimetableSlot(
+        dayOfWeek: (json['dayOfWeek'] ?? '').toString().toUpperCase(),
+        startTime: _hm(json['startTime']),
+        endTime: _hm(json['endTime']),
+        activityName: (json['activityName'] ?? '').toString(),
+        teacherName: json['teacherName'] as String?,
       );
+}
+
+/// Bối cảnh một tuần năm học khi soạn giáo án: ngày, hạn nộp, TKB đã ban hành, giáo án hiện có.
+class LessonPlanWeekContext {
+  final int weekNumber;
+  final int currentWeekNumber;
+  final int maxWeekNumber;
+  final String weekRange;
+  final String? academicYear;
+  final DateTime? deadlineAt;
+  final DateTime? lockAt;
+  final bool pastDeadline;
+  final bool locked;
+  final String timetableStatus; // NOT_CREATED, DRAFT, PENDING_APPROVAL, NEEDS_REVISION, APPROVED
+  final bool timetablePublished;
+  final List<TimetableSlot> timetableItems;
+  final WeeklyLessonPlan? existingPlan;
+  final bool canSubmit;
+  final String? blockingReason;
+
+  const LessonPlanWeekContext({
+    required this.weekNumber,
+    required this.currentWeekNumber,
+    required this.maxWeekNumber,
+    required this.weekRange,
+    this.academicYear,
+    this.deadlineAt,
+    this.lockAt,
+    this.pastDeadline = false,
+    this.locked = false,
+    required this.timetableStatus,
+    this.timetablePublished = false,
+    this.timetableItems = const [],
+    this.existingPlan,
+    this.canSubmit = false,
+    this.blockingReason,
+  });
+
+  String get timetableStatusLabel {
+    switch (timetableStatus) {
+      case 'APPROVED':
+        return 'Đã ban hành';
+      case 'PENDING_APPROVAL':
+        return 'Chờ BGH duyệt';
+      case 'NEEDS_REVISION':
+        return 'Giáo vụ đang chỉnh sửa';
+      case 'DRAFT':
+        return 'Bản nháp';
+      default:
+        return 'Chưa xếp';
+    }
+  }
+
+  factory LessonPlanWeekContext.fromJson(Map<String, dynamic> json) {
+    DateTime? parse(dynamic v) => v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
+    final items = json['timetableItems'] as List? ?? [];
+    final plan = json['existingPlan'];
+    return LessonPlanWeekContext(
+      weekNumber: (json['weekNumber'] as num?)?.toInt() ?? 1,
+      currentWeekNumber: (json['currentWeekNumber'] as num?)?.toInt() ?? 1,
+      maxWeekNumber: (json['maxWeekNumber'] as num?)?.toInt() ?? 52,
+      weekRange: (json['weekRange'] ?? '').toString(),
+      academicYear: json['academicYear'] as String?,
+      deadlineAt: parse(json['deadlineAt']),
+      lockAt: parse(json['lockAt']),
+      pastDeadline: json['pastDeadline'] == true,
+      locked: json['locked'] == true,
+      timetableStatus: (json['timetableStatus'] ?? 'NOT_CREATED').toString(),
+      timetablePublished: json['timetablePublished'] == true,
+      timetableItems: items.map((e) => TimetableSlot.fromJson(e as Map<String, dynamic>)).toList(),
+      existingPlan: plan is Map<String, dynamic> ? WeeklyLessonPlan.fromJson(plan) : null,
+      canSubmit: json['canSubmit'] == true,
+      blockingReason: json['blockingReason'] as String?,
+    );
+  }
 }
 
 // ── 5-Domain Development Evaluation (G9-UC-04, BR-049) ──
@@ -662,6 +812,8 @@ class DevelopmentEvaluationItem {
   final double aestheticScore;
   final String teacherComment;
   final String status;
+  final String? reviewNote;
+  final String? periodLabel;
 
   const DevelopmentEvaluationItem({
     this.evaluationId,
@@ -675,6 +827,8 @@ class DevelopmentEvaluationItem {
     required this.aestheticScore,
     required this.teacherComment,
     required this.status,
+    this.reviewNote,
+    this.periodLabel,
   });
 
   factory DevelopmentEvaluationItem.fromJson(Map<String, dynamic> json) {
@@ -695,10 +849,12 @@ class DevelopmentEvaluationItem {
       socialEmotionalScore: parseScore(json['socialEmotionalScore']),
       aestheticScore: parseScore(json['aestheticScore']),
       teacherComment:
+          json['teacherComments'] as String? ??
           json['teacherComment'] as String? ??
-          json['reviewNote'] as String? ??
           '',
-      status: json['status'] as String? ?? 'SUBMITTED',
+      status: json['status'] as String? ?? 'PENDING',
+      reviewNote: json['reviewNote'] as String?,
+      periodLabel: json['periodLabel'] as String?,
     );
   }
 }

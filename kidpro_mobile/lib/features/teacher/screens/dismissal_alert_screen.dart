@@ -41,6 +41,12 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
   // Kết quả quét mặt người đón hộ (chỉ khi phụ huynh có gửi ảnh, BR-022)
   PickupFaceVerification? _pickupFace;
 
+  // Cảnh báo vừa báo động từ màn quét mặt: đưa lên đầu và tô nổi bật
+  static const _strangerTabIndex = 2;
+  String? _highlightAlertId;
+  bool _handlingFocus = false;
+  final _alertsScrollCtrl = ScrollController();
+
   @override
   void initState() {
     super.initState();
@@ -78,7 +84,30 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
     _latePickupTimer?.cancel();
     _otpCtrl.dispose();
     _lateCareRequestNoteCtrl.dispose();
+    _alertsScrollCtrl.dispose();
     super.dispose();
+  }
+
+  /// Bấm "Báo động" ở màn quét mặt → mở tab Cảnh báo Người lạ, trỏ tới cảnh báo vừa tạo.
+  Future<void> _openFocusedAlert() async {
+    final prov = context.read<TeacherProvider>();
+    final alertId = prov.focusStrangerAlertId;
+    prov.clearFocusStrangerAlert();
+    if (alertId == null) {
+      _handlingFocus = false;
+      return;
+    }
+    _tabController.animateTo(_strangerTabIndex);
+    await prov.loadStrangerAlerts();
+    if (!mounted) return;
+    _handlingFocus = false;
+    final found = alertId.isNotEmpty && prov.strangerAlerts.any((a) => a.id == alertId);
+    setState(() => _highlightAlertId = found ? alertId : null);
+    if (_alertsScrollCtrl.hasClients) _alertsScrollCtrl.jumpTo(0);
+    if (!found) {
+      _showSnack('Không tìm thấy cảnh báo của lượt quét vừa rồi. Hãy chọn cảnh báo mới nhất trong danh sách.',
+          success: false);
+    }
   }
 
   void _showSnack(String message, {required bool success}) {
@@ -188,56 +217,268 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
     return time.length >= 5 ? time.substring(0, 5) : time;
   }
 
-  void _showResolveDialog(String alertId) {
+  /// Xử lý cảnh báo người lạ: cô chọn bé mà người này đến đón → hiện tên + số điện thoại
+  /// bố mẹ / người đón đã đăng ký để gọi xác minh → ghi chú kết quả (BR-069) → đã xử lý.
+  void _showResolveSheet(StrangerAlert alert) {
     _noteCtrl.clear();
-    showDialog(
+    final prov = context.read<TeacherProvider>();
+    // Bé đang chờ đón lên trước; lớp chưa điểm danh thì cho chọn cả lớp
+    final waiting = prov.students
+        .where((s) =>
+            (s.status == AttendanceStatus.present || s.status == AttendanceStatus.late) &&
+            (s.checkOutTime == null || s.checkOutTime!.isEmpty))
+        .toList();
+    final choices = (waiting.isNotEmpty ? waiting : List<TeacherStudent>.of(prov.students))
+      ..sort((a, b) => a.fullName.compareTo(b.fullName));
+
+    TeacherStudent? selected;
+    List<PickupPerson>? persons;
+    String? personsError;
+    bool loadingPersons = false;
+    bool submitting = false;
+    String? studentError;
+    String? noteError;
+
+    showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Xác nhận xử lý an toàn'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Ghi chú kết quả xác minh người đón:',
-              style: TextStyle(fontSize: 13),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _noteCtrl,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                hintText: 'Ví dụ: Đã gọi điện cho mẹ xác nhận ủy quyền...',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Hủy'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final success = await context
-                  .read<TeacherProvider>()
-                  .resolveStrangerAlert(alertId, _noteCtrl.text.trim());
-              if (mounted && success) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Đã đánh dấu xử lý cảnh báo an toàn'),
-                    backgroundColor: AppColors.success,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (sheetCtx) => StatefulBuilder(builder: (sheetCtx, setSheet) {
+        Future<void> pickStudent(TeacherStudent? s) async {
+          if (s == null) return;
+          setSheet(() {
+            selected = s;
+            studentError = null;
+            persons = null;
+            personsError = null;
+            loadingPersons = true;
+          });
+          final (list, msg) = await prov.loadPickupPersons(s.id);
+          if (!sheetCtx.mounted || selected?.id != s.id) return;
+          setSheet(() {
+            loadingPersons = false;
+            persons = list;
+            personsError = list == null ? msg : null;
+          });
+        }
+
+        Future<void> submit() async {
+          final note = _noteCtrl.text.trim();
+          setSheet(() {
+            studentError = selected == null ? 'Vui lòng chọn bé mà người này đến đón.' : null;
+            // BR-069: bắt buộc ghi chú kết quả xác minh trước khi đánh dấu đã xử lý
+            noteError = note.isEmpty
+                ? 'Vui lòng nhập ghi chú kết quả xác minh người đón trước khi đánh dấu đã xử lý.'
+                : null;
+          });
+          if (selected == null || note.isEmpty) return;
+          if (alert.id.isEmpty) {
+            _showSnack('Cảnh báo không có mã, không thể xử lý. Vui lòng tải lại danh sách.', success: false);
+            return;
+          }
+          setSheet(() => submitting = true);
+          final s = selected!;
+          final success = await prov.resolveStrangerAlert(
+            alert.id,
+            'Bé: ${s.fullName}${s.studentCode != null ? ' (${s.studentCode})' : ''}. $note',
+          );
+          if (!mounted) return;
+          if (sheetCtx.mounted) {
+            if (success) {
+              Navigator.pop(sheetCtx);
+            } else {
+              setSheet(() => submitting = false);
+            }
+          }
+          if (success && _highlightAlertId == alert.id) setState(() => _highlightAlertId = null);
+          _showSnack(
+            success ? 'Đã đánh dấu xử lý cảnh báo an toàn' : 'Không thể xử lý cảnh báo. Vui lòng thử lại.',
+            success: success,
+          );
+        }
+
+        return Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(sheetCtx).viewInsets.bottom),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.verified_user, color: AppColors.strangerAlert),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text('Xử lý / Xác minh phụ huynh',
+                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Cảnh báo lúc ${DateFormat('HH:mm:ss - dd/MM/yyyy').format(alert.detectedAt)}',
+                  style: TextStyle(color: Colors.grey.shade600, fontSize: 12.5),
+                ),
+                const SizedBox(height: 16),
+
+                // 1. Chọn bé
+                const Text('1. Người này đến đón bé nào?',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                const SizedBox(height: 8),
+                if (choices.isEmpty)
+                  const Text('Lớp chưa có danh sách học sinh. Kéo tải lại tab "Trả trẻ" rồi thử lại.',
+                      style: TextStyle(color: AppColors.error, fontSize: 13))
+                else
+                  DropdownButtonFormField<TeacherStudent>(
+                    initialValue: selected,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      hintText: 'Chọn học sinh được đón',
+                      prefixIcon: const Icon(Icons.child_care_rounded),
+                      border: const OutlineInputBorder(),
+                      errorText: studentError,
+                    ),
+                    items: choices
+                        .map((s) => DropdownMenuItem(
+                              value: s,
+                              child: Text(
+                                '${s.fullName}${s.studentCode != null ? '  •  ${s.studentCode}' : ''}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: submitting ? null : pickStudent,
                   ),
-                );
-              }
-            },
-            child: const Text('Đã xử lý'),
+
+                // 2. Phụ huynh / người đón đã đăng ký của bé
+                if (selected != null) ...[
+                  const SizedBox(height: 16),
+                  Text('2. Gọi xác minh phụ huynh của bé ${selected!.fullName}',
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                  const SizedBox(height: 8),
+                  if (loadingPersons)
+                    const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator()))
+                  else if (personsError != null)
+                    Row(
+                      children: [
+                        Expanded(child: Text(personsError!, style: const TextStyle(color: AppColors.error))),
+                        TextButton(onPressed: () => pickStudent(selected), child: const Text('Thử lại')),
+                      ],
+                    )
+                  else if (persons == null || persons!.isEmpty)
+                    const Text('Bé chưa có phụ huynh / người đón nào trên hệ thống. Liên hệ BGH.',
+                        style: TextStyle(color: AppColors.error, fontSize: 13))
+                  else
+                    ...persons!.map(_pickupPersonTile),
+                ],
+
+                // 3. Ghi chú kết quả
+                const SizedBox(height: 16),
+                const Text('3. Ghi chú kết quả xác minh',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _noteCtrl,
+                  maxLines: 2,
+                  enabled: !submitting,
+                  onChanged: (_) {
+                    if (noteError != null) setSheet(() => noteError = null);
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'Ví dụ: Đã gọi mẹ, mẹ xác nhận không nhờ ai đón. Giữ bé tại lớp.',
+                    border: const OutlineInputBorder(),
+                    errorText: noteError,
+                    errorMaxLines: 3,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: submitting ? null : () => Navigator.pop(sheetCtx),
+                        child: const Text('Hủy'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: submitting ? null : submit,
+                        icon: submitting
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.check_rounded),
+                        label: const Text('Đã xử lý'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      }),
+    );
+  }
+
+  Widget _pickupPersonTile(PickupPerson p) {
+    final role = p.relationship?.isNotEmpty == true
+        ? p.relationship!
+        : (p.personType == 'PARENT' ? 'Phụ huynh' : 'Người đón thường xuyên');
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: p.parentContact ? AppColors.primary.withValues(alpha: 0.06) : Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: p.parentContact ? AppColors.primary.withValues(alpha: 0.35) : Colors.grey.shade300,
+        ),
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            backgroundColor: AppColors.primary.withValues(alpha: 0.12),
+            child: Icon(p.personType == 'PARENT' ? Icons.person_rounded : Icons.badge_rounded,
+                color: AppColors.primary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(p.fullName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5)),
+                Text(role, style: TextStyle(color: Colors.grey.shade700, fontSize: 12.5)),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Icon(Icons.phone_rounded,
+                        size: 16, color: p.phoneNumber != null ? AppColors.primary : Colors.grey),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: SelectableText(
+                        p.phoneNumber?.isNotEmpty == true ? p.phoneNumber! : 'Chưa có số điện thoại',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                          color: p.phoneNumber?.isNotEmpty == true ? Colors.black87 : Colors.grey,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -247,7 +488,20 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
   @override
   Widget build(BuildContext context) {
     final teacherProv = context.watch<TeacherProvider>();
-    final alerts = teacherProv.strangerAlerts;
+    // Bấm "Báo động" ở màn quét mặt: mở tab Cảnh báo Người lạ tới đúng cảnh báo
+    if (teacherProv.focusStrangerAlertId != null && !_handlingFocus) {
+      _handlingFocus = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openFocusedAlert();
+      });
+    }
+    // Mới nhất lên trước; cảnh báo vừa báo động luôn ở đầu
+    final alerts = List<StrangerAlert>.of(teacherProv.strangerAlerts)
+      ..sort((a, b) {
+        if (a.id == _highlightAlertId) return -1;
+        if (b.id == _highlightAlertId) return 1;
+        return b.detectedAt.compareTo(a.detectedAt);
+      });
     final students = teacherProv.students;
     final timeFormat = DateFormat('HH:mm:ss - dd/MM/yyyy');
 
@@ -343,10 +597,12 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
                   ),
                 )
               : ListView.builder(
+                  controller: _alertsScrollCtrl,
                   padding: const EdgeInsets.all(16),
                   itemCount: alerts.length,
                   itemBuilder: (context, index) {
                     final alert = alerts[index];
+                    final isFocused = alert.id == _highlightAlertId;
 
                     return AnimatedBuilder(
                       animation: _flashController,
@@ -358,17 +614,32 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
                         )!;
 
                         return Card(
-                          elevation: 4,
+                          elevation: isFocused ? 8 : 4,
+                          color: isFocused ? const Color(0xFFFFF1F2) : null,
                           margin: const EdgeInsets.only(bottom: 16),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(16),
-                            side: BorderSide(color: color, width: 2),
+                            side: BorderSide(color: color, width: isFocused ? 3.5 : 2),
                           ),
                           child: Padding(
                             padding: const EdgeInsets.all(16),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
+                                if (isFocused) ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.strangerAlert,
+                                      borderRadius: BorderRadius.circular(20),
+                                    ),
+                                    child: const Text(
+                                      'Vừa báo động từ màn quét mặt',
+                                      style: TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                ],
                                 Row(
                                   children: [
                                     Icon(Icons.warning, color: color, size: 28),
@@ -420,7 +691,7 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
                                       foregroundColor: Colors.white,
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                     ),
-                                    onPressed: () => _showResolveDialog(alert.id),
+                                    onPressed: () => _showResolveSheet(alert),
                                     icon: const Icon(Icons.verified_user),
                                     label: const Text('Xử lý / Xác minh phụ huynh'),
                                   ),

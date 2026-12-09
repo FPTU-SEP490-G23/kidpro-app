@@ -602,6 +602,8 @@ class DevelopmentEvaluationModel {
   final String? teacherName;
   final String? status;
   final String? reviewNote;
+  final String? teacherComments;
+  final String? periodLabel;
 
   const DevelopmentEvaluationModel({
     this.evaluationId,
@@ -616,10 +618,12 @@ class DevelopmentEvaluationModel {
     this.teacherName,
     this.status,
     this.reviewNote,
+    this.teacherComments,
+    this.periodLabel,
   });
 
   factory DevelopmentEvaluationModel.fromJson(Map<String, dynamic> json) => DevelopmentEvaluationModel(
-        evaluationId: json['evaluationId'] as int?,
+        evaluationId: (json['evaluationId'] as num?)?.toInt(),
         studentId: json['studentId']?.toString(),
         studentName: json['studentName'] as String?,
         evaluationPeriod: json['evaluationPeriod'] as String?,
@@ -631,6 +635,8 @@ class DevelopmentEvaluationModel {
         teacherName: json['teacherName'] as String?,
         status: json['status'] as String?,
         reviewNote: json['reviewNote'] as String?,
+        teacherComments: json['teacherComments'] as String?,
+        periodLabel: json['periodLabel'] as String?,
       );
 }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
@@ -48,7 +49,6 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen> {
 
   // 4B → 6B: ảnh người đón hợp lệ để cô đối chiếu
   List<PickupReviewCandidate> _reviewCandidates = [];
-  String? _reviewStudentId;
   String? _reviewStudentName;
   bool _reviewBusy = false;
   // 7B → 8B: đã báo động người lạ
@@ -92,7 +92,6 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen> {
       setState(() {
         _lastResult = result;
         _reviewCandidates = result.matched ? [] : result.reviewCandidates;
-        _reviewStudentId = null;
         _reviewStudentName = null;
         _alert = null;
       });
@@ -210,7 +209,6 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen> {
         .toList();
     setState(() {
       _reviewBusy = false;
-      _reviewStudentId = student.id;
       _reviewStudentName = student.fullName;
       if (persons != null) _reviewCandidates = withPhoto;
     });
@@ -220,28 +218,18 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen> {
   }
 
   /// 6B (không đúng người) → 7B: gửi cảnh báo; 8B: cô giữ bé an toàn và gọi xác minh.
-  Future<void> _raiseAlert() async {
-    final reviewId = _lastResult?.reviewId;
-    if (reviewId == null || _reviewBusy) return;
-    final studentIds = _reviewCandidates.map((c) => c.studentId).toSet();
-    final studentId = _reviewStudentId ?? (studentIds.length == 1 ? studentIds.first : null);
-
-    setState(() => _reviewBusy = true);
-    final (alert, msg) = await context.read<TeacherProvider>().raisePickupStrangerAlert(
-          classId: widget.classId,
-          reviewId: reviewId,
-          studentId: studentId,
-          photoBytes: _lastPhotoBytes,
-        );
-    if (!mounted) return;
+  /// Lượt quét không khớp đã được backend lưu thành cảnh báo người lạ (reviewId = id cảnh báo).
+  /// Báo động: đóng màn quét, mở tab "Cảnh báo Người lạ" và trỏ tới đúng cảnh báo này
+  /// để cô chọn bé, xem số điện thoại phụ huynh và xử lý.
+  void _raiseAlert() {
+    if (_reviewBusy) return;
+    _autoResetTimer?.cancel();
     HapticFeedback.heavyImpact();
-    setState(() {
-      _reviewBusy = false;
-      _alert = alert;
-    });
-    if (alert == null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: AppColors.error));
-    }
+    final reviewId = _lastResult?.reviewId;
+    final router = GoRouter.of(context);
+    context.read<TeacherProvider>().requestFocusStrangerAlert(reviewId);
+    Navigator.of(context).maybePop();
+    router.go('/teacher/dismissal');
   }
 
   static String _vnd(double amount) =>
@@ -251,7 +239,6 @@ class _ParentPickupCameraScreenState extends State<ParentPickupCameraScreen> {
     _autoResetTimer?.cancel();
     setState(() {
       _reviewCandidates = [];
-      _reviewStudentId = null;
       _reviewStudentName = null;
       _reviewBusy = false;
       _alert = null;

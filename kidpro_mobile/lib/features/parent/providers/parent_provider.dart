@@ -1033,6 +1033,7 @@ class ParentProvider extends ChangeNotifier {
     required String title,
     required String content,
   }) async {
+    _error = null;
     try {
       await _dio.post(ApiEndpoints.parentOtherRequest, data: {
         'studentId': studentId,
@@ -1043,7 +1044,16 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('submitOtherRequest', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Gửi đơn thất bại';
+      final data = e.response?.data;
+      final serverMsg = data is Map ? data['message']?.toString() : null;
+      _error = serverMsg ??
+          (e.response == null
+              ? 'Không thể kết nối máy chủ. Vui lòng kiểm tra mạng và thử lại sau.'
+              : 'Lỗi máy chủ (${e.response?.statusCode}). Gửi đề nghị thất bại, vui lòng thử lại sau.');
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _error = 'Gửi đề nghị thất bại. Vui lòng thử lại sau.';
       notifyListeners();
       return false;
     }

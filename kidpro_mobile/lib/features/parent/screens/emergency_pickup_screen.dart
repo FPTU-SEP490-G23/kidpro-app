@@ -394,9 +394,14 @@ class _EmergencyPickupScreenState extends State<EmergencyPickupScreen>
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       OutlinedButton.icon(
+                        onPressed: _submitting ? null : () => _pickPhoto(ImageSource.gallery),
+                        icon: const Icon(Icons.photo_library_outlined, size: 18),
+                        label: const Text('Chọn ảnh từ thư viện'),
+                      ),
+                      TextButton.icon(
                         onPressed: _submitting ? null : () => _pickPhoto(ImageSource.camera),
                         icon: const Icon(Icons.photo_camera_outlined, size: 18),
-                        label: const Text('Chụp ảnh'),
+                        label: const Text('Hoặc chụp ảnh'),
                       ),
                       if (_photoBytes != null)
                         TextButton(

@@ -5,6 +5,31 @@ import 'package:kidpro_mobile/core/network/api_client.dart';
 import 'package:kidpro_mobile/features/teacher/models/teacher_models.dart';
 import 'package:kidpro_mobile/features/teacher/providers/teacher_provider.dart';
 
+/// Kỳ đánh giá chuẩn (dùng chung với Web giáo viên và màn duyệt của BGH).
+class _EvaluationPeriod {
+  final String code;
+  final String label; // vd "Học kỳ I (2026-2027)"
+  final String deadlineText;
+  final bool locked;
+  final bool recommended;
+
+  const _EvaluationPeriod({
+    required this.code,
+    required this.label,
+    required this.deadlineText,
+    required this.locked,
+    required this.recommended,
+  });
+
+  factory _EvaluationPeriod.fromJson(Map<String, dynamic> j) => _EvaluationPeriod(
+        code: (j['code'] ?? '').toString(),
+        label: (j['label'] ?? '').toString(),
+        deadlineText: (j['deadlineText'] ?? '').toString(),
+        locked: j['locked'] == true,
+        recommended: j['recommended'] == true,
+      );
+}
+
 class DevelopmentEvaluationScreen extends StatefulWidget {
   const DevelopmentEvaluationScreen({super.key});
 
@@ -14,16 +39,16 @@ class DevelopmentEvaluationScreen extends StatefulWidget {
 
 class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScreen> {
   String? _selectedStudentId;
-  // Năm học bắt đầu từ tháng 9: 11/2026 -> '2026-2027'
-  static final String _schoolYear = () {
-    final now = DateTime.now();
-    final start = now.month >= 9 ? now.year : now.year - 1;
-    return '$start-${start + 1}';
-  }();
 
-  List<Map<String, dynamic>> _activeAcademicYears = [];
-  String? _selectedYearName;
-  String _period = 'Năm học $_schoolYear';
+  /// Năm học bắt đầu từ tháng 8/9: 11/2026 -> '2026-2027' (dùng khi chưa tải được danh mục kỳ)
+  static String _fallbackSchoolYear() {
+    final now = DateTime.now();
+    final start = now.month >= 8 ? now.year : now.year - 1;
+    return '$start-${start + 1}';
+  }
+
+  List<_EvaluationPeriod> _periods = [];
+  String? _selectedPeriodLabel;
 
   // Điểm khởi tạo trung tính; giáo viên tự chấm theo quan sát
   double _physical = 5.0;
@@ -41,44 +66,75 @@ class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScree
       final prov = context.read<TeacherProvider>();
       prov.loadStudents(prov.currentClassId);
       prov.loadDevelopmentEvaluations(prov.currentClassId);
-      _loadActiveAcademicYears();
+      _loadPeriods(prov.currentClassId);
     });
   }
 
-  Future<void> _loadActiveAcademicYears() async {
+  Future<void> _loadPeriods(String classId) async {
+    List<_EvaluationPeriod> list = [];
     try {
-      final dio = ApiClient().dio;
-      final res = await dio.get('/api/academic-years');
+      final res = await ApiClient().dio.get(
+        '/api/academic/development-evaluations/periods',
+        queryParameters: {if (classId.isNotEmpty) 'classId': classId},
+      );
       final data = res.data;
-      final list = data is Map<String, dynamic> ? (data['data'] as List? ?? []) : (data as List? ?? []);
-      // Chỉ lấy năm học có is_active == true && status == 'ACTIVE'
-      final activeList = list.where((item) {
-        final isActive = item['isActive'] == true || item['is_active'] == true;
-        final status = (item['status'] ?? '').toString().toUpperCase();
-        return isActive && status == 'ACTIVE';
-      }).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final raw = data is Map<String, dynamic> ? (data['data'] as List? ?? []) : (data as List? ?? []);
+      list = raw
+          .map((e) => _EvaluationPeriod.fromJson(Map<String, dynamic>.from(e as Map)))
+          .where((p) => p.label.isNotEmpty)
+          .toList();
+    } catch (_) {
+      // Không tải được danh mục: dựng kỳ chuẩn cục bộ (backend vẫn kiểm tra hạn chót khi lưu)
+    }
+    if (list.isEmpty) {
+      final y = _fallbackSchoolYear();
+      list = [
+        _EvaluationPeriod(code: 'HK1', label: 'Học kỳ I ($y)', deadlineText: '', locked: false, recommended: true),
+        _EvaluationPeriod(code: 'HK2', label: 'Học kỳ II ($y)', deadlineText: '', locked: false, recommended: false),
+      ];
+    }
+    if (!mounted) return;
+    setState(() {
+      _periods = list;
+      _selectedPeriodLabel ??=
+          (list.firstWhere((p) => p.recommended, orElse: () => list.first)).label;
+    });
+    _prefillFromSaved();
+  }
 
-      if (mounted) {
-        setState(() {
-          _activeAcademicYears = activeList;
-          if (_activeAcademicYears.isNotEmpty) {
-            final firstYear = _activeAcademicYears.first;
-            _selectedYearName = firstYear['yearName']?.toString() ?? firstYear['name']?.toString() ?? _schoolYear;
-            _period = 'Năm học $_selectedYearName';
-          } else {
-            _selectedYearName = _schoolYear;
-            _period = 'Năm học $_schoolYear';
-          }
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _selectedYearName = _schoolYear;
-          _period = 'Năm học $_schoolYear';
-        });
+  _EvaluationPeriod? get _currentPeriod {
+    for (final p in _periods) {
+      if (p.label == _selectedPeriodLabel) return p;
+    }
+    return null;
+  }
+
+  /// Nạp lại điểm & nhận xét đã lưu của bé cho kỳ đang chọn (nếu có).
+  void _prefillFromSaved() {
+    final prov = context.read<TeacherProvider>();
+    final studentId = _selectedStudentId ?? (prov.students.isNotEmpty ? prov.students.first.id : null);
+    if (studentId == null || _selectedPeriodLabel == null) return;
+    DevelopmentEvaluationItem? saved;
+    for (final e in prov.evaluations) {
+      final label = e.periodLabel ?? e.evaluationPeriod;
+      if (e.studentId == studentId && label == _selectedPeriodLabel) {
+        saved = e;
+        break;
       }
     }
+    setState(() {
+      if (saved != null) {
+        _physical = saved.physicalScore.clamp(1.0, 10.0).toDouble();
+        _cognitive = saved.cognitiveScore.clamp(1.0, 10.0).toDouble();
+        _language = saved.languageScore.clamp(1.0, 10.0).toDouble();
+        _social = saved.socialEmotionalScore.clamp(1.0, 10.0).toDouble();
+        _aesthetic = saved.aestheticScore.clamp(1.0, 10.0).toDouble();
+        _commentCtrl.text = saved.teacherComment;
+      } else {
+        _physical = _cognitive = _language = _social = _aesthetic = 5.0;
+        _commentCtrl.clear();
+      }
+    });
   }
 
   @override
@@ -98,14 +154,18 @@ class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScree
     final students = prov.students;
     final wordCount = _countWords(_commentCtrl.text);
     final isValidWords = wordCount >= 50;
+    final period = _currentPeriod;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Đánh giá Chuẩn 5 Lĩnh vực'),
+        title: const Text('Đánh Giá Chuẩn Phát Triển 5 Lĩnh Vực'),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
-            onPressed: () => prov.loadDevelopmentEvaluations(prov.currentClassId),
+            onPressed: () async {
+              await prov.loadDevelopmentEvaluations(prov.currentClassId);
+              await _loadPeriods(prov.currentClassId);
+            },
           ),
         ],
       ),
@@ -126,7 +186,7 @@ class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScree
                   SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Quy tắc BR-049: Đánh giá toàn diện 5 lĩnh vực (Thể chất, Nhận thức, Ngôn ngữ, Tình cảm - Xã hội, Thẩm mỹ). Lời nhận xét sư phạm phải đạt tối thiểu 50 từ.',
+                      'Quy tắc BR-049: Đánh giá toàn diện 5 lĩnh vực (Thể chất, Nhận thức, Ngôn ngữ, Tình cảm - Xã hội, Thẩm mỹ). Lời nhận xét sư phạm phải đạt tối thiểu 50 từ. Phiếu được Ban Giám hiệu phê duyệt trước khi công bố cho phụ huynh.',
                       style: TextStyle(fontSize: 12),
                     ),
                   ),
@@ -144,41 +204,68 @@ class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScree
               border: OutlineInputBorder(),
               prefixIcon: Icon(Icons.person),
             ),
-            items: students.map((s) => DropdownMenuItem(
-              value: s.id,
-              child: Text(s.fullName),
-            )).toList(),
-            onChanged: (val) => setState(() => _selectedStudentId = val),
+            items: students
+                .map((s) => DropdownMenuItem(
+                      value: s.id,
+                      child: Text(s.fullName),
+                    ))
+                .toList(),
+            onChanged: (val) {
+              setState(() => _selectedStudentId = val);
+              _prefillFromSaved();
+            },
           ),
           const SizedBox(height: 12),
 
           DropdownButtonFormField<String>(
-            value: _selectedYearName,
+            value: _selectedPeriodLabel,
             isExpanded: true,
             decoration: const InputDecoration(
-              labelText: 'Năm học đánh giá (Đang áp dụng)',
+              labelText: 'Kỳ đánh giá chuẩn phát triển',
               border: OutlineInputBorder(),
               prefixIcon: Icon(Icons.calendar_today),
             ),
-            items: (_activeAcademicYears.isNotEmpty
-                ? _activeAcademicYears.map((ay) {
-                    final name = ay['yearName']?.toString() ?? ay['name']?.toString() ?? _schoolYear;
-                    return DropdownMenuItem<String>(
-                      value: name,
-                      child: Text('Năm học $name (ACTIVE)'),
-                    );
-                  }).toList()
-                : [
-                    DropdownMenuItem<String>(
-                      value: _selectedYearName ?? _schoolYear,
-                      child: Text('Năm học ${_selectedYearName ?? _schoolYear} (ACTIVE)'),
-                    ),
-                  ]),
-            onChanged: (val) => setState(() {
-              _selectedYearName = val;
-              _period = 'Năm học $val';
-            }),
+            items: _periods
+                .map((p) => DropdownMenuItem<String>(
+                      value: p.label,
+                      child: Text(p.locked ? '${p.label} – đã khóa sổ' : p.label),
+                    ))
+                .toList(),
+            onChanged: (val) {
+              setState(() => _selectedPeriodLabel = val);
+              _prefillFromSaved();
+            },
           ),
+          if (period != null && period.deadlineText.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Hạn chót: ${period.deadlineText}',
+              style: TextStyle(fontSize: 12, color: period.locked ? AppColors.error : Colors.grey.shade700),
+            ),
+          ],
+          if (period != null && period.locked) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.red.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.red.shade200),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.lock, color: AppColors.error, size: 18),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'MSG-264: Kỳ đánh giá đã khóa sổ. Cần Cán bộ Giáo vụ phê duyệt mở khóa để tiếp tục lưu phiếu.',
+                      style: TextStyle(fontSize: 12, color: AppColors.error),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 20),
 
           Text('Điểm số 5 Lĩnh vực Phát triển (Thang 10):', style: Theme.of(context).textTheme.titleSmall),
@@ -258,13 +345,25 @@ class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScree
                 return;
               }
 
+              if (_selectedPeriodLabel == null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Vui lòng chọn kỳ đánh giá chuẩn phát triển.'),
+                    backgroundColor: Colors.red,
+                  ),
+                );
+                return;
+              }
+
               final studentId = _selectedStudentId ?? students.first.id;
-              final studentName = students.firstWhere((s) => s.id == studentId, orElse: () => TeacherStudent(id: studentId, fullName: 'Bé')).fullName;
+              final studentName = students
+                  .firstWhere((s) => s.id == studentId, orElse: () => TeacherStudent(id: studentId, fullName: 'Bé'))
+                  .fullName;
 
               final item = DevelopmentEvaluationItem(
                 studentId: studentId,
                 studentName: studentName,
-                evaluationPeriod: _period,
+                evaluationPeriod: _selectedPeriodLabel!,
                 physicalScore: _physical,
                 cognitiveScore: _cognitive,
                 languageScore: _language,
@@ -277,7 +376,11 @@ class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScree
               final msg = await prov.submitEvaluation(item);
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(msg ?? 'Lưu thành công'), backgroundColor: context.read<TeacherProvider>().lastActionFailed ? AppColors.error : AppColors.success),
+                  SnackBar(
+                    content: Text(msg ?? 'Lưu thành công'),
+                    backgroundColor:
+                        context.read<TeacherProvider>().lastActionFailed ? AppColors.error : AppColors.success,
+                  ),
                 );
               }
             },
@@ -298,9 +401,10 @@ class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScree
                 margin: const EdgeInsets.only(bottom: 8),
                 child: ListTile(
                   title: Text(e.studentName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text('${e.evaluationPeriod}\n'
+                  subtitle: Text('${e.periodLabel ?? e.evaluationPeriod}\n'
                       'TC ${e.physicalScore} · NT ${e.cognitiveScore} · NN ${e.languageScore} · '
-                      'XH ${e.socialEmotionalScore} · TM ${e.aestheticScore}'),
+                      'XH ${e.socialEmotionalScore} · TM ${e.aestheticScore}'
+                      '${(e.reviewNote ?? '').isNotEmpty ? '\nBGH: ${e.reviewNote}' : ''}'),
                   isThreeLine: true,
                   trailing: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 12)),
                 ),
@@ -316,6 +420,7 @@ class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScree
       case 'APPROVED':
       case 'PUBLISHED':
         return ('ĐÃ DUYỆT', AppColors.success);
+      case 'NEEDS_REVISION':
       case 'REVISION_REQUESTED':
       case 'REJECTED':
         return ('YÊU CẦU SỬA', AppColors.error);
@@ -334,7 +439,8 @@ class _DevelopmentEvaluationScreenState extends State<DevelopmentEvaluationScree
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-            Text('${value.toStringAsFixed(1)} / 10', style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primary)),
+            Text('${value.toStringAsFixed(1)} / 10',
+                style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primary)),
           ],
         ),
         Slider(

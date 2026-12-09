@@ -384,8 +384,17 @@ class _DailyActivityScreenState extends State<DailyActivityScreen>
                     note: _mealNoteCtrl.text.trim(),
                   );
                   if (mounted) {
+                    final failed = context.read<TeacherProvider>().lastActionFailed;
+                    // Lưu lại cùng bữa -> backend trả "Đã cập nhật..." (ghi đè, không tạo bản ghi trùng)
+                    final isUpdate = !failed && (msg ?? '').contains('Đã cập nhật');
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(msg ?? 'Lưu thành công'), backgroundColor: context.read<TeacherProvider>().lastActionFailed ? AppColors.error : AppColors.success),
+                      SnackBar(
+                        content: Text(msg ?? 'Lưu thành công'),
+                        backgroundColor: failed
+                            ? AppColors.error
+                            : (isUpdate ? Colors.orange.shade800 : AppColors.success),
+                        duration: Duration(seconds: isUpdate ? 5 : 3),
+                      ),
                     );
                   }
                 },

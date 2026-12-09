@@ -128,7 +128,17 @@ class _AllergyProfileScreenState extends State<AllergyProfileScreen> {
                       hintText: 'Ví dụ: Tôm biển, Đậu phộng, Penicillin...',
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     ),
-                    validator: (v) => v == null || v.trim().isEmpty ? 'Vui lòng nhập tên dị nguyên' : null,
+                    validator: (v) {
+                      if (v == null || v.trim().isEmpty) return 'Vui lòng nhập tên dị nguyên';
+                      String norm(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+                      final key = norm(v);
+                      final existed = context
+                          .read<ParentProvider>()
+                          .allergies
+                          .any((a) => norm(a.allergen) == key);
+                      if (existed) return 'Dị nguyên "${v.trim()}" đã được khai báo cho bé';
+                      return null;
+                    },
                   ),
                   const SizedBox(height: 14),
 

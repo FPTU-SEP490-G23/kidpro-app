@@ -33,6 +33,10 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
       vsync: this,
       initialIndex: widget.initialTab.clamp(0, _tabs.length - 1),
     );
+    // Luôn lấy nhật ký sinh hoạt mới nhất khi mở sổ (giáo viên có thể vừa cập nhật/sửa bữa ăn, giấc ngủ)
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) context.read<ParentProvider>().loadDailyActivities();
+    });
   }
 
   @override
@@ -227,6 +231,10 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
         bg = Colors.red.shade50;
         fg = Colors.red.shade800;
         display = 'Ăn ít';
+      } else if (level.contains('REFUSED') || level.contains('NONE')) {
+        bg = Colors.red.shade100;
+        fg = Colors.red.shade900;
+        display = 'Bỏ ăn';
       } else {
         display = level;
       }
@@ -611,7 +619,11 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
   // TAB 5: SỔ ĐÁNH GIÁ PHÁT TRIỂN 5 LĨNH VỰC
   // ==========================================
   Widget _buildDevelopmentTab(ParentProvider prov) {
-    if (prov.evaluations.isEmpty) {
+    // Phụ huynh chỉ xem phiếu đã được Ban Giám hiệu phê duyệt & công bố
+    final approved = prov.evaluations
+        .where((e) => (e.status ?? '').toUpperCase() == 'APPROVED')
+        .toList();
+    if (approved.isEmpty) {
       return _buildEmptyState(
         icon: Icons.stars_outlined,
         title: 'Chưa có phiếu đánh giá định kỳ',
@@ -624,9 +636,9 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
       onRefresh: () => prov.loadEvaluations(),
       child: ListView.builder(
         padding: const EdgeInsets.all(16),
-        itemCount: prov.evaluations.length,
+        itemCount: approved.length,
         itemBuilder: (context, idx) {
-          final eval = prov.evaluations[idx];
+          final eval = approved[idx];
           return Card(
             margin: const EdgeInsets.only(bottom: 16),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -638,9 +650,11 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Kỳ: ${eval.evaluationPeriod ?? "Học kỳ"}',
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      Expanded(
+                        child: Text(
+                          'Kỳ: ${eval.periodLabel ?? eval.evaluationPeriod ?? "Học kỳ"}',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
                       ),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -649,7 +663,7 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
-                          eval.status == 'APPROVED' ? 'Đã duyệt' : 'Bản đánh giá',
+                          'Đã duyệt',
                           style: const TextStyle(
                               color: AppColors.success, fontWeight: FontWeight.bold, fontSize: 11),
                         ),
@@ -665,7 +679,12 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
                   _buildDomainRow('3. Phát triển Ngôn ngữ', eval.languageScore),
                   _buildDomainRow('4. Tình cảm & Kỹ năng xã hội', eval.socialEmotionalScore),
                   _buildDomainRow('5. Phát triển Thẩm mỹ', eval.aestheticScore),
-                  if (eval.reviewNote != null && eval.reviewNote!.isNotEmpty) ...[
+                  if (eval.teacherName != null && eval.teacherName!.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text('Giáo viên đánh giá: ${eval.teacherName}',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                  ],
+                  if (eval.teacherComments != null && eval.teacherComments!.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     Container(
                       padding: const EdgeInsets.all(10),
@@ -679,7 +698,7 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Nhận xét: ${eval.reviewNote}',
+                              'Nhận xét: ${eval.teacherComments}',
                               style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
                             ),
                           ),
@@ -698,8 +717,16 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
 
   Widget _buildDomainRow(String title, String? score) {
     Color color = AppColors.primary;
-    String display = score ?? 'Đạt chuẩn';
-    if (display == 'GOOD' || display == 'DAT_TOT') {
+    String display = (score == null || score.trim().isEmpty) ? '—' : score.trim();
+    final numeric = double.tryParse(display.replaceAll(',', '.'));
+    if (numeric != null) {
+      display = '${numeric.toStringAsFixed(1)} / 10';
+      color = numeric > 6 ? AppColors.success : AppColors.warning;
+    } else if (display == 'Đạt') {
+      color = AppColors.success;
+    } else if (display.startsWith('Cần rèn')) {
+      color = AppColors.warning;
+    } else if (display == 'GOOD' || display == 'DAT_TOT') {
       display = 'Tốt';
       color = AppColors.success;
     } else if (display == 'PASS' || display == 'DAT') {

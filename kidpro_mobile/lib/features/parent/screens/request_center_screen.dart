@@ -923,6 +923,8 @@ class _RequestCenterScreenState extends State<RequestCenterScreen> {
   void _showOtherRequestDialog(BuildContext context, ParentProvider prov) {
     final titleCtrl = TextEditingController();
     final contentCtrl = TextEditingController();
+    String? errorText;
+    bool submitting = false;
 
     showModalBottomSheet(
       context: context,
@@ -930,7 +932,8 @@ class _RequestCenterScreenState extends State<RequestCenterScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => Padding(
+      builder: (ctx) => StatefulBuilder(
+       builder: (ctx, setModalState) => Padding(
         padding: EdgeInsets.only(
           left: 20,
           right: 20,
@@ -972,6 +975,29 @@ class _RequestCenterScreenState extends State<RequestCenterScreen> {
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
               ),
             ),
+            if (errorText != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.error_outline, color: Colors.red.shade700, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(errorText!,
+                          style: TextStyle(color: Colors.red.shade700, fontSize: 13)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             SizedBox(
               width: double.infinity,
@@ -982,32 +1008,54 @@ class _RequestCenterScreenState extends State<RequestCenterScreen> {
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                onPressed: () async {
-                  if (titleCtrl.text.trim().isEmpty || contentCtrl.text.trim().isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Vui lòng nhập đầy đủ tiêu đề và nội dung!')),
-                    );
-                    return;
-                  }
-                  Navigator.pop(ctx);
-                  final success = await prov.submitOtherRequest(
-                    studentId: prov.selectedStudentId,
-                    title: titleCtrl.text.trim(),
-                    content: contentCtrl.text.trim(),
-                  );
-                  if (success && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Gửi đề nghị hành chính thành công!')),
-                    );
-                    context.pop();
-                  }
-                },
-                child: const Text('Gửi đề nghị',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                onPressed: submitting
+                    ? null
+                    : () async {
+                        if (titleCtrl.text.trim().isEmpty || contentCtrl.text.trim().isEmpty) {
+                          setModalState(() =>
+                              errorText = 'Vui lòng nhập đầy đủ tiêu đề và nội dung!');
+                          return;
+                        }
+                        setModalState(() {
+                          errorText = null;
+                          submitting = true;
+                        });
+                        final success = await prov.submitOtherRequest(
+                          studentId: prov.selectedStudentId,
+                          title: titleCtrl.text.trim(),
+                          content: contentCtrl.text.trim(),
+                        );
+                        if (!ctx.mounted) return;
+                        if (!success) {
+                          // Giữ sheet mở, hiển thị lỗi server ngay trong form
+                          setModalState(() {
+                            submitting = false;
+                            errorText = prov.error ??
+                                'Gửi đề nghị thất bại. Vui lòng thử lại sau.';
+                          });
+                          return;
+                        }
+                        Navigator.pop(ctx);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Gửi đề nghị hành chính thành công!')),
+                          );
+                          context.pop();
+                        }
+                      },
+                child: submitting
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                      )
+                    : const Text('Gửi đề nghị',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
               ),
             ),
           ],
         ),
+       ),
       ),
     );
   }

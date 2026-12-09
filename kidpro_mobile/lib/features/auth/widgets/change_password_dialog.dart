@@ -162,7 +162,11 @@ class _ChangePasswordDialogState extends State<ChangePasswordDialog> {
                 ),
                 validator: (val) {
                   if (val == null || val.trim().isEmpty) return 'Vui lòng nhập mật khẩu mới';
-                  if (val.trim().length < 6) return 'Mật khẩu phải có tối thiểu 6 ký tự';
+                  if (val.length < 8) return 'Mật khẩu phải có tối thiểu 8 ký tự';
+                  final policy = RegExp(r'^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d\s])\S{8,}$');
+                  if (!policy.hasMatch(val)) {
+                    return 'Mật khẩu phải gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt';
+                  }
                   return null;
                 },
               ),

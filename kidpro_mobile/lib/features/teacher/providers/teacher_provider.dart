@@ -76,9 +76,15 @@ class TeacherProvider extends ChangeNotifier {
   List<HealthIncident> _healthIncidents = [];
   List<HealthIncident> get healthIncidents => _healthIncidents;
 
-  // 6. Lesson Plans state (G9-UC-01)
+  // 6. Kế hoạch giáo dục tuần (UC-68)
   List<WeeklyLessonPlan> _lessonPlans = [];
   List<WeeklyLessonPlan> get lessonPlans => _lessonPlans;
+  LessonPlanWeekContext? _lessonWeekContext;
+  LessonPlanWeekContext? get lessonWeekContext => _lessonWeekContext;
+  bool _lessonWeekLoading = false;
+  bool get lessonWeekLoading => _lessonWeekLoading;
+  String? _lessonWeekError;
+  String? get lessonWeekError => _lessonWeekError;
 
   // 7. Development Evaluations state (G9-UC-04)
   List<DevelopmentEvaluationItem> _evaluations = [];
@@ -215,6 +221,8 @@ class TeacherProvider extends ChangeNotifier {
     _healthMetrics = [];
     _healthIncidents = [];
     _lessonPlans = [];
+    _lessonWeekContext = null;
+    _lessonWeekError = null;
     _evaluations = [];
     _equipmentIncidents = [];
     _leaveRequests = [];
@@ -1316,6 +1324,20 @@ class TeacherProvider extends ChangeNotifier {
   // 4. Stranger & Dismissal Alerts (G5-UC-04)
   // ─────────────────────────────────────────────────────────────
 
+  /// Cảnh báo cần mở khi chuyển sang tab "Cảnh báo Người lạ" (bấm "Báo động" ở màn quét mặt).
+  /// Chuỗi rỗng: chỉ mở tab, không có cảnh báo cụ thể.
+  String? _focusStrangerAlertId;
+  String? get focusStrangerAlertId => _focusStrangerAlertId;
+
+  void requestFocusStrangerAlert(String? alertId) {
+    _focusStrangerAlertId = alertId ?? '';
+    notifyListeners();
+  }
+
+  void clearFocusStrangerAlert() {
+    _focusStrangerAlertId = null;
+  }
+
   Future<void> loadStrangerAlerts() async {
     if (!hasApprovedClassAssignment) {
       _strangerAlerts = [];
@@ -1343,7 +1365,7 @@ class TeacherProvider extends ChangeNotifier {
     try {
       await _dio.put(
         ApiEndpoints.faceLogResolve(id),
-        data: {'resolutionNote': note},
+        data: {'notes': note, 'resolutionNote': note},
       );
       _strangerAlerts.removeWhere((a) => a.id == id);
       notifyListeners();
@@ -1700,12 +1722,42 @@ class TeacherProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Tải bối cảnh tuần năm học (khoảng ngày, hạn nộp, TKB đã ban hành, giáo án hiện có).
+  /// [weekNumber] null → server chọn tuần kế tiếp.
+  Future<void> loadLessonWeekContext(String classId, {int? weekNumber}) async {
+    if (!_isApprovedAssignedClass(classId)) return;
+    _lessonWeekLoading = true;
+    _lessonWeekError = null;
+    notifyListeners();
+    try {
+      final res = await _dio.get(
+        ApiEndpoints.lessonPlanWeekContext,
+        queryParameters: {
+          'classId': classId,
+          if (weekNumber != null) 'weekNumber': weekNumber,
+        },
+      );
+      final data = res.data is Map<String, dynamic> && res.data['data'] is Map<String, dynamic>
+          ? res.data['data'] as Map<String, dynamic>
+          : res.data as Map<String, dynamic>;
+      _lessonWeekContext = LessonPlanWeekContext.fromJson(data);
+    } catch (e) {
+      log('loadLessonWeekContext error: $e');
+      _lessonWeekError = _apiMessage(e, 'Không tải được thông tin tuần học.');
+    }
+    _lessonWeekLoading = false;
+    notifyListeners();
+  }
+
+  /// UC-68: lưu nháp ([isDraft] = true) hoặc nộp giáo án tuần lên BGH.
   Future<String?> submitLessonPlan({
     required String classId,
     required int weekNumber,
     required String title,
-    required String fileUrl,
+    required String objectives,
     required List<String> activities,
+    String? materials,
+    bool isDraft = false,
   }) async {
     _lastActionFailed = false;
     try {
@@ -1715,18 +1767,22 @@ class TeacherProvider extends ChangeNotifier {
           'classId': classId,
           'weekNumber': weekNumber,
           'title': title,
-          if (fileUrl.isNotEmpty) 'fileUrl': fileUrl,
-          // Backend nhận 'activities' dạng chuỗi, mỗi dòng 1 ngày (Thứ 2 → Thứ 6)
+          'objectives': objectives,
+          // Mỗi dòng 1 ngày, đúng thứ tự Thứ 2 → Thứ 6 (giữ dòng trống để server biết ngày còn thiếu)
           'activities': activities.join('\n'),
+          if (materials != null && materials.isNotEmpty) 'materials': materials,
+          'isDraft': isDraft,
         },
       );
-      await loadLessonPlans(classId);
+      await Future.wait([
+        loadLessonPlans(classId),
+        loadLessonWeekContext(classId, weekNumber: weekNumber),
+      ]);
       return res.data['message']?.toString() ??
-          'MSG-188: Nộp kế hoạch giáo dục tuần lên BGH thành công.';
+          (isDraft ? 'Đã lưu bản nháp giáo án.' : 'MSG-188: Gửi kế hoạch giáo dục tuần lên Ban Giám hiệu thành công.');
     } catch (e) {
-      await loadLessonPlans(classId);
       _lastActionFailed = true;
-      return _apiMessage(e, 'Không nộp được kế hoạch giáo dục tuần.');
+      return _apiMessage(e, isDraft ? 'Không lưu được bản nháp giáo án.' : 'Không nộp được kế hoạch giáo dục tuần.');
     }
   }
 

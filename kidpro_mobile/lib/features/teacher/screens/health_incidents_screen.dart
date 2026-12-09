@@ -106,21 +106,23 @@ class _HealthIncidentsScreenState extends State<HealthIncidentsScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  Row(
+                  const Text('Mức độ:', style: TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  // Wrap thay cho Row: màn hình hẹp thì chip tự xuống dòng, không tràn
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
                     children: [
-                      const Text('Mức độ: ', style: TextStyle(fontWeight: FontWeight.bold)),
                       ChoiceChip(
                         label: const Text('Nhẹ (MILD)'),
                         selected: _severity == 'MILD',
                         onSelected: (val) => setModalState(() => _severity = 'MILD'),
                       ),
-                      const SizedBox(width: 6),
                       ChoiceChip(
                         label: const Text('Vừa (MODERATE)'),
                         selected: _severity == 'MODERATE',
                         onSelected: (val) => setModalState(() => _severity = 'MODERATE'),
                       ),
-                      const SizedBox(width: 6),
                       ChoiceChip(
                         label: const Text('Nặng (SEVERE)'),
                         selected: _severity == 'SEVERE',
@@ -135,7 +137,7 @@ class _HealthIncidentsScreenState extends State<HealthIncidentsScreen> {
                     controller: _descCtrl,
                     maxLines: 2,
                     decoration: const InputDecoration(
-                      labelText: 'Mô tả chi tiết sự cố',
+                      labelText: 'Mô tả chi tiết sự cố (bắt buộc)',
                       hintText: 'Bé bị ngã ở đâu, thời điểm nào, biểu hiện của bé...',
                       border: OutlineInputBorder(),
                     ),
@@ -167,6 +169,16 @@ class _HealthIncidentsScreenState extends State<HealthIncidentsScreen> {
                       icon: const Icon(Icons.send),
                       label: const Text('Gửi báo cáo sự cố (MSG-135)'),
                       onPressed: () async {
+                        if (_descCtrl.text.trim().isEmpty) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            const SnackBar(
+                              content: Text('Vui lòng nhập mô tả chi tiết sự cố!'),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                          return;
+                        }
+
                         if (_severity == 'SEVERE' && _firstAidCtrl.text.trim().isEmpty) {
                           ScaffoldMessenger.of(ctx).showSnackBar(
                             const SnackBar(
