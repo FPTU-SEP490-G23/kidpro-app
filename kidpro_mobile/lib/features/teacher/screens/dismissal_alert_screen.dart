@@ -26,6 +26,9 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
   late AnimationController _flashController;
   final _noteCtrl = TextEditingController();
   final _otpCtrl = TextEditingController();
+  final _lateCareRequestNoteCtrl = TextEditingController();
+  final Set<String> _selectedLateCareStudentIds = {};
+  bool _submittingLateCareRequest = false;
 
   // Đón muộn: tự tải lại mỗi phút để phí tạm tính luôn cập nhật (BR-020)
   Timer? _latePickupTimer;
@@ -41,24 +44,27 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 5, vsync: this);
+    _tabController = TabController(length: 6, vsync: this);
     _flashController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 600),
     )..repeat(reverse: true);
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       final prov = context.read<TeacherProvider>();
       prov.loadStrangerAlerts();
-      prov.loadStudents(prov.currentClassId);
+      await prov.loadStudents(prov.currentClassId);
+      await prov.loadLateCareRequests();
       prov.loadLatePickups();
       prov.loadLateCareAssignment();
       prov.loadLateCareStudents();
+      prov.loadLateCareRequests();
     });
     _latePickupTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted) {
         final provider = context.read<TeacherProvider>();
         provider.loadLatePickups();
+        provider.loadLateCareRequests();
         if (provider.hasLateCareAssignment) provider.loadLateCareStudents();
       }
     });
@@ -71,6 +77,7 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
     _noteCtrl.dispose();
     _latePickupTimer?.cancel();
     _otpCtrl.dispose();
+    _lateCareRequestNoteCtrl.dispose();
     super.dispose();
   }
 
@@ -302,6 +309,10 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
               icon: Icon(Icons.groups_2_rounded),
               text: 'Nhận trẻ đón muộn',
             ),
+            const Tab(
+              icon: Icon(Icons.assignment_add),
+              text: 'Đăng ký trông muộn',
+            ),
           ],
         ),
       ),
@@ -426,6 +437,7 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
           // ── Tab 4: Đón muộn tự động tính phí (G5-UC-05, BR-020) ──
           _buildLatePickupTab(),
           _buildLateCareTab(),
+          _buildLateCareRequestTab(students),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -668,6 +680,150 @@ class _DismissalAlertScreenState extends State<DismissalAlertScreen>
                   },
                 ),
               )),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLateCareRequestTab(List<TeacherStudent> students) {
+    final provider = context.watch<TeacherProvider>();
+    final eligible = students.where((student) =>
+        (student.status == AttendanceStatus.present ||
+            student.status == AttendanceStatus.late) &&
+        student.checkOutTime == null).toList();
+    final latestRequestByStudent = <String, LateCareRequestRecord>{};
+    for (final request in provider.lateCareRequests) {
+      latestRequestByStudent.putIfAbsent(request.studentId, () => request);
+    }
+
+    return RefreshIndicator(
+      onRefresh: () async {
+        await provider.loadStudents(provider.currentClassId);
+        await provider.loadLateCareRequests();
+      },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                'Chọn học sinh có điểm danh Có mặt hoặc Đi muộn để gửi đơn. Trẻ nghỉ hoặc chưa được điểm danh không thể đăng ký.',
+                style: TextStyle(height: 1.35),
+              ),
+            ),
+          ),
+          if (provider.lateCareRequestsError != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(provider.lateCareRequestsError!,
+                  style: const TextStyle(color: AppColors.error)),
+            ),
+          if (provider.lateCareRequestsLoading && provider.lateCareRequests.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          if (eligible.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 32),
+              child: Center(
+                child: Text('Không có học sinh nào đang có mặt để đăng ký trông muộn.'),
+              ),
+            ),
+          ...eligible.map((student) {
+            final previousRequest = latestRequestByStudent[student.id];
+            final alreadyActive = previousRequest != null &&
+                (previousRequest.status == 'PENDING' ||
+                    previousRequest.status == 'APPROVED');
+            final statusLabel = switch (previousRequest?.status) {
+              'PENDING' => 'Đơn đang chờ giáo vụ duyệt',
+              'APPROVED' => 'Đã được duyệt',
+              'REJECTED' => 'Đã từ chối${previousRequest?.reviewNote != null ? ': ${previousRequest!.reviewNote}' : ''}',
+              _ => null,
+            };
+            return Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: CheckboxListTile(
+                value: _selectedLateCareStudentIds.contains(student.id),
+                onChanged: alreadyActive
+                    ? null
+                    : (selected) => setState(() {
+                          if (selected == true) {
+                            _selectedLateCareStudentIds.add(student.id);
+                          } else {
+                            _selectedLateCareStudentIds.remove(student.id);
+                          }
+                        }),
+                secondary: CircleAvatar(
+                  backgroundColor: AppColors.primary.withOpacity(0.1),
+                  child: Text(student.fullName.isNotEmpty
+                      ? student.fullName.characters.first
+                      : '?'),
+                ),
+                title: Text(student.fullName,
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                  statusLabel ??
+                      (student.status == AttendanceStatus.late
+                          ? 'Đi muộn'
+                          : 'Có mặt'),
+                  style: TextStyle(
+                    color: previousRequest?.status == 'REJECTED'
+                        ? AppColors.error
+                        : Colors.black54,
+                  ),
+                ),
+                controlAffinity: ListTileControlAffinity.leading,
+              ),
+            );
+          }),
+          if (eligible.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            TextField(
+              controller: _lateCareRequestNoteCtrl,
+              maxLines: 2,
+              maxLength: 300,
+              decoration: const InputDecoration(
+                labelText: 'Ghi chú (không bắt buộc)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ElevatedButton.icon(
+              onPressed: _selectedLateCareStudentIds.isEmpty ||
+                      _submittingLateCareRequest
+                  ? null
+                  : () async {
+                      final provider = context.read<TeacherProvider>();
+                      setState(() => _submittingLateCareRequest = true);
+                      final result = await provider.submitLateCareRequest(
+                        _selectedLateCareStudentIds.toList(),
+                        _lateCareRequestNoteCtrl.text,
+                      );
+                      if (!mounted) return;
+                      setState(() {
+                        _submittingLateCareRequest = false;
+                        if (result.$1) {
+                          _selectedLateCareStudentIds.clear();
+                          _lateCareRequestNoteCtrl.clear();
+                        }
+                      });
+                      _showSnack(result.$2, success: result.$1);
+                    },
+              icon: _submittingLateCareRequest
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.send_rounded),
+              label: Text(_submittingLateCareRequest
+                  ? 'Đang gửi đơn...'
+                  : 'Gửi đơn trông muộn (${_selectedLateCareStudentIds.length})'),
+            ),
+          ],
         ],
       ),
     );

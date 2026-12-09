@@ -151,6 +151,7 @@ class ApiEndpoints {
   static const latePickups = '/api/attendance/late-pickups'; // ?classId=&date=
   static const teacherLateCareAssignment = '/api/teachers/late-care/assignment';
   static const teacherLateCareStudents = '/api/teachers/late-care/students';
+  static const teacherLateCareRequests = '/api/teachers/late-care/requests';
   static const latePickupRules = '/api/admin/late-pickup-rules';
 
   // Health Metrics (WHO) (G8-UC-03, BR-031)

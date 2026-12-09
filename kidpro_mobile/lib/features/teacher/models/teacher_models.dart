@@ -501,6 +501,37 @@ class LatePickupRecord {
   }
 }
 
+class LateCareRequestRecord {
+  final int requestId;
+  final String studentId;
+  final String studentName;
+  final String requestDate;
+  final String status;
+  final String? note;
+  final String? reviewNote;
+
+  const LateCareRequestRecord({
+    required this.requestId,
+    required this.studentId,
+    required this.studentName,
+    required this.requestDate,
+    required this.status,
+    this.note,
+    this.reviewNote,
+  });
+
+  factory LateCareRequestRecord.fromJson(Map<String, dynamic> json) =>
+      LateCareRequestRecord(
+        requestId: (json['requestId'] as num).toInt(),
+        studentId: json['studentId']?.toString() ?? '',
+        studentName: json['studentName'] as String? ?? 'Bé',
+        requestDate: json['requestDate'] as String? ?? '',
+        status: json['status'] as String? ?? 'PENDING',
+        note: json['note'] as String?,
+        reviewNote: json['reviewNote'] as String?,
+      );
+}
+
 // ── Health Metrics (WHO) (G8-UC-03, BR-031) ──
 class HealthMetricItem {
   final String studentId;

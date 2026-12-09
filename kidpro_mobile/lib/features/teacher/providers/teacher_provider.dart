@@ -61,6 +61,12 @@ class TeacherProvider extends ChangeNotifier {
   String? get lateCareError => _lateCareError;
   bool _lateCareLoading = false;
   bool get lateCareLoading => _lateCareLoading;
+  List<LateCareRequestRecord> _lateCareRequests = [];
+  List<LateCareRequestRecord> get lateCareRequests => _lateCareRequests;
+  bool _lateCareRequestsLoading = false;
+  bool get lateCareRequestsLoading => _lateCareRequestsLoading;
+  String? _lateCareRequestsError;
+  String? get lateCareRequestsError => _lateCareRequestsError;
 
   // 4. Health Metrics state (G8-UC-03)
   List<HealthMetricItem> _healthMetrics = [];
@@ -1257,6 +1263,52 @@ class TeacherProvider extends ChangeNotifier {
     } finally {
       _lateCareLoading = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> loadLateCareRequests() async {
+    if (!hasApprovedClassAssignment) {
+      _lateCareRequests = [];
+      notifyListeners();
+      return;
+    }
+    _lateCareRequestsLoading = true;
+    _lateCareRequestsError = null;
+    notifyListeners();
+    try {
+      final response = await _dio.get(ApiEndpoints.teacherLateCareRequests);
+      _lateCareRequests = (response.data as List? ?? [])
+          .map((item) => LateCareRequestRecord.fromJson(
+              item as Map<String, dynamic>))
+          .toList();
+    } catch (e) {
+      log('loadLateCareRequests error: $e');
+      _lateCareRequestsError =
+          _apiMessage(e, 'Không tải được trạng thái đơn trông muộn.');
+      _lateCareRequests = [];
+    } finally {
+      _lateCareRequestsLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<(bool, String)> submitLateCareRequest(
+    List<String> studentIds,
+    String note,
+  ) async {
+    try {
+      await _dio.post(
+        ApiEndpoints.teacherLateCareRequests,
+        data: {'studentIds': studentIds, 'note': note.trim()},
+      );
+      await loadLateCareRequests();
+      return (true, 'Đã gửi đơn đăng ký trông muộn chờ giáo vụ duyệt.');
+    } catch (e) {
+      log('submitLateCareRequest error: $e');
+      return (
+        false,
+        _apiMessage(e, 'Không gửi được đơn đăng ký trông muộn.'),
+      );
     }
   }
 
