@@ -256,7 +256,11 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
   }
 
   Widget _buildStudentCard(ParentProvider parentProv, StudentSummary? currentStudent) {
-    if (parentProv.loading && parentProv.students.isEmpty) {
+    // NFR-18: before the first successful load (or while reloading) show a spinner,
+    // never the "no children" empty state.
+    final stillLoading = parentProv.studentsLoading ||
+        (!parentProv.studentsLoaded && parentProv.studentsError == null);
+    if (stillLoading && parentProv.students.isEmpty) {
       return Container(
         height: 84,
         decoration: BoxDecoration(
@@ -269,9 +273,38 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
             children: [
               SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
               SizedBox(width: 12),
-              Text('Đang tải hồ sơ học sinh từ Supabase...'),
+              Text('Đang tải hồ sơ học sinh...'),
             ],
           ),
+        ),
+      );
+    }
+
+    if (parentProv.students.isEmpty && parentProv.studentsError != null) {
+      return Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.red.shade50,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.red.shade200),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.wifi_off_rounded, color: Colors.red.shade700),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                parentProv.studentsError!,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              onPressed: () => context.read<ParentProvider>().loadMyStudents(),
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text('Thử lại'),
+            ),
+          ],
         ),
       );
     }

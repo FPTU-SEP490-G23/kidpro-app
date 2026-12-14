@@ -9,6 +9,7 @@ import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
@@ -491,16 +492,16 @@ class _FaceAttendanceCameraScreenState extends State<FaceAttendanceCameraScreen>
       if (mounted) {
         setState(() {
           _isProcessing = false;
-          _statusMessage = 'Lỗi kết nối điểm danh: ${e.response?.data?["message"] ?? e.message ?? "Timeout"}. Đang thử lại...';
+          _statusMessage = 'Lỗi điểm danh: ${apiErrorMessage(e)} Đang thử lại...';
           _lastResult = {
             'status': 'ERROR',
             'confidence_score': 0.0,
-            'message': e.response?.data?['message'] ?? e.message ?? 'Lỗi kết nối máy chủ',
+            'message': apiErrorMessage(e),
           };
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Lỗi điểm danh: ${e.response?.data?["message"] ?? e.message ?? "Timeout"}'),
+            content: Text('Lỗi điểm danh: ${apiErrorMessage(e)}'),
             backgroundColor: AppColors.error,
             duration: const Duration(seconds: 2),
           ),

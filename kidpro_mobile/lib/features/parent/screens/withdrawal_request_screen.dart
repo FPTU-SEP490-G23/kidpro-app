@@ -1,6 +1,6 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
@@ -49,10 +49,7 @@ class _WithdrawalRequestScreenState extends State<WithdrawalRequestScreen> {
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   String _err(Object e, String fallback) {
-    if (e is DioException && e.response?.data is Map && e.response?.data['message'] != null) {
-      return e.response!.data['message'].toString();
-    }
-    return fallback;
+    return apiErrorMessage(e, fallback);
   }
 
   Future<void> _loadHistory() async {

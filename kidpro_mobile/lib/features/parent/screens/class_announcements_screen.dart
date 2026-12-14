@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
@@ -36,8 +37,7 @@ class _ClassAnnouncementsScreenState extends State<ClassAnnouncementsScreen> {
       final data = res.data is Map ? res.data['data'] : res.data;
       _items = ((data as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
     } on DioException catch (e) {
-      _error = (e.response?.data is Map ? e.response?.data['message']?.toString() : null) ??
-          'Không tải được thông báo lớp.';
+      _error = apiErrorMessage(e, 'Không tải được thông báo lớp.');
       _items = [];
     }
     if (mounted) setState(() => _loading = false);

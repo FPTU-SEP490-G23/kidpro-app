@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
+import 'package:kidpro_mobile/core/push/push_notification_service.dart';
 import 'package:kidpro_mobile/core/storage/secure_storage_helper.dart';
 import 'package:kidpro_mobile/features/auth/models/auth_models.dart';
 
@@ -43,6 +46,11 @@ class AuthProvider extends ChangeNotifier {
   }
 
   /// Try to restore session from stored token.
+  ///
+  /// NFR-35: does not wait for the network. When the token, role and user id are stored,
+  /// the session is restored from secure storage at once (so runApp is not delayed) and
+  /// the profile is refreshed from /api/auth/me in the background ([refreshProfile]).
+  /// An expired token is still detected there (401 -> back to the login screen).
   Future<void> tryAutoLogin() async {
     final token = await SecureStorageHelper.getAccessToken();
     if (token == null) {
@@ -51,10 +59,50 @@ class AuthProvider extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final savedRole = await SecureStorageHelper.getRole();
+    final savedUserId = await SecureStorageHelper.getUserId();
+    if (savedRole != null && savedUserId != null) {
+      _user = UserProfile(
+        id: savedUserId,
+        email: await SecureStorageHelper.getEmail() ?? '',
+        role: savedRole,
+        fullName: await SecureStorageHelper.getFullName(),
+        status: 'ACTIVE',
+      );
+      _status = AuthStatus.authenticated;
+      notifyListeners();
+      unawaited(refreshProfile());
+      return;
+    }
+    // Old session without stored role / id: the profile is needed to know the role.
+    await refreshProfile();
+    if (_status != AuthStatus.authenticated) {
+      _status = AuthStatus.unauthenticated;
+      _user = null;
+      await SecureStorageHelper.clearAll();
+      notifyListeners();
+    }
+  }
+
+  bool _refreshingProfile = false;
+
+  /// Reloads the signed-in account from /api/auth/me (also used by "Thử lại").
+  /// Never throws; on 401/403 the session is closed.
+  Future<void> refreshProfile() async {
+    if (_refreshingProfile) return;
+    _refreshingProfile = true;
     try {
       final res = await _dio.get(ApiEndpoints.userMe);
-      _user = UserProfile.fromJson(res.data);
+      final profile = UserProfile.fromJson(res.data);
+      _user = profile;
       _status = AuthStatus.authenticated;
+      await SecureStorageHelper.saveRole(profile.role);
+      if (profile.id.isNotEmpty) await SecureStorageHelper.saveUserId(profile.id);
+      await SecureStorageHelper.saveDisplayInfo(
+          fullName: profile.fullName, email: profile.email);
+      notifyListeners();
+      // NFR-20: register this device for push (no-op when Firebase is not configured)
+      unawaited(PushNotificationService.instance.registerForCurrentUser());
     } on DioException catch (e) {
       final code = e.response?.statusCode;
       if (code == 401 || code == 403) {
@@ -62,24 +110,13 @@ class AuthProvider extends ChangeNotifier {
         _user = null;
         _status = AuthStatus.unauthenticated;
         notifyListeners();
-        return;
       }
-      final savedRole = await SecureStorageHelper.getRole();
-      final savedUserId = await SecureStorageHelper.getUserId();
-      if (savedRole != null && savedUserId != null) {
-        _user = UserProfile(
-          id: savedUserId,
-          email: '',
-          role: savedRole,
-          status: 'ACTIVE',
-        );
-        _status = AuthStatus.authenticated;
-      } else {
-        _status = AuthStatus.unauthenticated;
-        await SecureStorageHelper.clearAll();
-      }
+      // Network / server error: keep the restored session, the screens show their own error.
+    } catch (_) {
+      // ignore – keep the restored session
+    } finally {
+      _refreshingProfile = false;
     }
-    notifyListeners();
   }
 
   /// Login with email + password.
@@ -98,6 +135,8 @@ class AuthProvider extends ChangeNotifier {
       await SecureStorageHelper.saveAccessToken(loginResp.token);
       await SecureStorageHelper.saveRole(loginResp.role);
       await SecureStorageHelper.saveUserId(loginResp.userId);
+      await SecureStorageHelper.saveDisplayInfo(
+          fullName: loginResp.fullName, email: loginResp.email);
 
       // Lưu trữ user profile từ LoginResponse của backend Spring Boot
       _user = UserProfile(
@@ -112,6 +151,8 @@ class AuthProvider extends ChangeNotifier {
       try {
         final profileRes = await _dio.get(ApiEndpoints.userMe);
         _user = UserProfile.fromJson(profileRes.data);
+        await SecureStorageHelper.saveDisplayInfo(
+            fullName: _user?.fullName, email: _user?.email);
       } catch (_) {
         // Giữ _user đã trích xuất từ loginResp
       }
@@ -131,19 +172,18 @@ class AuthProvider extends ChangeNotifier {
       _status = AuthStatus.authenticated;
       _loading = false;
       notifyListeners();
+      unawaited(PushNotificationService.instance.registerForCurrentUser());
       return true;
     } on DioException catch (e) {
       final statusCode = e.response?.statusCode;
       _loading = false;
-      String msg = 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra địa chỉ IP backend.';
+      String msg = apiErrorMessage(e, 'Đăng nhập thất bại, vui lòng thử lại.');
       if (statusCode == 401 || statusCode == 400 || statusCode == 403) {
         msg = 'Tài khoản hoặc mật khẩu không chính xác';
         final data = e.response?.data;
         if (data is Map && data['message'] != null) {
           msg = '${data['message']}';
         }
-      } else if (e.response?.data is Map && e.response?.data['message'] != null) {
-        msg = '${e.response?.data['message']}';
       }
       _error = msg;
       _status = AuthStatus.unauthenticated;
@@ -152,7 +192,7 @@ class AuthProvider extends ChangeNotifier {
       return false;
     } catch (e) {
       _loading = false;
-      _error = 'Đã có lỗi xảy ra: $e';
+      _error = apiErrorMessage(e, 'Đăng nhập thất bại, vui lòng thử lại.');
       _status = AuthStatus.unauthenticated;
       notifyListeners();
       return false;
@@ -174,9 +214,10 @@ class AuthProvider extends ChangeNotifier {
       if (e.response?.data is Map && e.response?.data['message'] != null) {
         throw e.response?.data['message']?.toString() ?? 'Không thể gửi yêu cầu cấp lại mật khẩu.';
       }
+      if (e.response == null) throw apiErrorMessage(e);
       throw 'Không thể gửi yêu cầu cấp lại mật khẩu. Vui lòng kiểm tra địa chỉ email.';
     } catch (e) {
-      throw 'Đã có lỗi xảy ra: $e';
+      throw apiErrorMessage(e, 'Không thể gửi yêu cầu cấp lại mật khẩu.');
     }
   }
 
@@ -200,16 +241,15 @@ class AuthProvider extends ChangeNotifier {
       }
       return res.data is Map ? res.data['message']?.toString() : 'Đổi mật khẩu thất bại.';
     } on DioException catch (e) {
-      if (e.response?.data is Map && e.response?.data['message'] != null) {
-        return e.response?.data['message']?.toString();
-      }
-      return e.message ?? 'Lỗi kết nối máy chủ.';
+      return apiErrorMessage(e, 'Đổi mật khẩu thất bại.');
     } catch (e) {
-      return e.toString();
+      return apiErrorMessage(e, 'Đổi mật khẩu thất bại.');
     }
   }
 
   Future<void> logout() async {
+    // Remove the push token while the access token is still available
+    await PushNotificationService.instance.unregister();
     await SecureStorageHelper.clearAll();
     _user = null;
     _status = AuthStatus.unauthenticated;

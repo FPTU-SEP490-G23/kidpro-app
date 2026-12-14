@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/models/pickup_models.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/features/parent/models/parent_models.dart';
 
 class ParentProvider extends ChangeNotifier {
@@ -19,6 +20,15 @@ class ParentProvider extends ChangeNotifier {
   String get selectedStudentName => _selectedStudentName;
   String? get selectedParentId => _selectedParentId;
   bool get hasStudents => _students.isNotEmpty;
+
+  // NFR-18: dedicated state for the children list so the home screen can tell
+  // loading / error / truly empty apart (the shared _error is reused by forms).
+  bool _studentsLoading = false;
+  bool _studentsLoaded = false;
+  String? _studentsError;
+  bool get studentsLoading => _studentsLoading;
+  bool get studentsLoaded => _studentsLoaded;
+  String? get studentsError => _studentsError;
 
   StudentSummary? get selectedStudent {
     if (_students.isEmpty) return null;
@@ -60,6 +70,8 @@ class ParentProvider extends ChangeNotifier {
   /// Loads all children associated with the currently authenticated parent account.
   Future<void> loadMyStudents() async {
     _loading = true;
+    _studentsLoading = true;
+    _studentsError = null;
     notifyListeners();
     try {
       final res = await _dio.get(ApiEndpoints.parentStudents);
@@ -90,12 +102,18 @@ class ParentProvider extends ChangeNotifier {
         _allergies = [];
       }
       _error = null;
+      _studentsLoaded = true;
       loadNotifications();
     } on DioException catch (e) {
       logError('loadMyStudents', e);
-      _error = e.response?.data?['message']?.toString() ?? e.message;
+      _error = apiErrorMessage(e);
+      _studentsError =
+          apiErrorMessage(e, 'Không tải được danh sách học sinh.');
+    } catch (e) {
+      _studentsError = apiErrorMessage(e, 'Không tải được danh sách học sinh.');
     } finally {
       _loading = false;
+      _studentsLoading = false;
       notifyListeners();
     }
   }
@@ -151,7 +169,7 @@ class ParentProvider extends ChangeNotifier {
     } on DioException catch (e) {
       logError('loadInvoices', e);
       _invoices = [];
-      _error = e.response?.data?['message']?.toString() ?? e.message;
+      _error = apiErrorMessage(e);
     } finally {
       _loading = false;
       notifyListeners();
@@ -168,7 +186,7 @@ class ParentProvider extends ChangeNotifier {
     } on DioException catch (e) {
       logError('loadVietQr', e);
       _currentQr = null;
-      _error = e.response?.data?['message']?.toString() ?? e.message;
+      _error = apiErrorMessage(e);
     } finally {
       _loading = false;
       notifyListeners();
@@ -210,7 +228,7 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('submitLeaveRequest', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Gửi đơn thất bại';
+      _error = apiErrorMessage(e, 'Gửi đơn thất bại');
       notifyListeners();
       return false;
     }
@@ -270,15 +288,28 @@ class ParentProvider extends ChangeNotifier {
       return created;
     } on DioException catch (e) {
       logError('createEmergencyPickup', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Tạo mã ủy quyền thất bại';
+      _error = apiErrorMessage(e, 'Tạo mã ủy quyền thất bại');
       notifyListeners();
       return null;
     }
   }
 
+  // NFR-44: ids revoked by the parent in this session (the back-end stores EXPIRED)
+  final Set<int> _revokedPickupIds = {};
+  String? _lastRevokeError;
+  String? get lastRevokeError => _lastRevokeError;
+
+  /// True when the authorisation was revoked by the parent: revoked in this session, or
+  /// EXPIRED while its validity period has not ended yet.
+  bool isEmergencyPickupRevoked(EmergencyPickup p) =>
+      (p.authorizationId != null && _revokedPickupIds.contains(p.authorizationId)) ||
+      (p.status == 'EXPIRED' && p.validUntil.isAfter(DateTime.now()));
+
   Future<bool> revokeEmergencyPickup(int id) async {
+    _lastRevokeError = null;
     try {
       await _dio.put(ApiEndpoints.parentEmergencyPickupRevoke(id));
+      _revokedPickupIds.add(id);
       _emergencyPickups = _emergencyPickups
           .map((p) => p.authorizationId == id
               ? EmergencyPickup(
@@ -298,6 +329,7 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('revokeEmergencyPickup', e);
+      _lastRevokeError = apiErrorMessage(e, 'Không thu hồi được mã đón. Vui lòng thử lại.');
       return false;
     }
   }
@@ -340,7 +372,7 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('registerGuardian', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Thêm người đón thất bại';
+      _error = apiErrorMessage(e, 'Thêm người đón thất bại');
       notifyListeners();
       return false;
     }
@@ -382,7 +414,7 @@ class ParentProvider extends ChangeNotifier {
     } on DioException catch (e) {
       logError('loadPickupPersons', e);
       _pickupPersons = [];
-      _error = e.response?.data?['message']?.toString() ?? 'Không tải được danh sách người đón';
+      _error = apiErrorMessage(e, 'Không tải được danh sách người đón');
     }
     _pickupPersonsLoading = false;
     notifyListeners();
@@ -403,7 +435,7 @@ class ParentProvider extends ChangeNotifier {
       return null;
     } on DioException catch (e) {
       logError('registerPickupFace', e);
-      return e.response?.data?['message']?.toString() ?? 'Lưu ảnh khuôn mặt thất bại. Vui lòng thử lại.';
+      return apiErrorMessage(e, 'Lưu ảnh khuôn mặt thất bại. Vui lòng thử lại.');
     }
   }
 
@@ -419,7 +451,7 @@ class ParentProvider extends ChangeNotifier {
       return null;
     } on DioException catch (e) {
       logError('attachEmergencyPickupPhoto', e);
-      return e.response?.data?['message']?.toString() ?? 'Lưu ảnh người đón hộ thất bại.';
+      return apiErrorMessage(e, 'Lưu ảnh người đón hộ thất bại.');
     }
   }
 
@@ -468,7 +500,7 @@ class ParentProvider extends ChangeNotifier {
       return fileId;
     } on DioException catch (e) {
       logError('uploadPrescriptionPhoto', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Tải ảnh đơn thuốc thất bại';
+      _error = apiErrorMessage(e, 'Tải ảnh đơn thuốc thất bại');
       return null;
     }
   }
@@ -490,7 +522,7 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('submitMedication', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Gửi dặn thuốc thất bại';
+      _error = apiErrorMessage(e, 'Gửi dặn thuốc thất bại');
       notifyListeners();
       return false;
     }
@@ -546,7 +578,7 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('createAllergy', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Thêm dị ứng thất bại';
+      _error = apiErrorMessage(e, 'Thêm dị ứng thất bại');
       notifyListeners();
       return false;
     }
@@ -654,12 +686,8 @@ class ParentProvider extends ChangeNotifier {
     } on DioException catch (e) {
       logError('loadPrivateThreads', e);
       _privateThreads = [];
-      final data = e.response?.data;
-      _privateThreadsError = data is Map && data['message'] != null
-          ? data['message'].toString()
-          : (e.response == null
-              ? 'Không kết nối được máy chủ. Vui lòng kiểm tra mạng.'
-              : 'Không tải được tin nhắn riêng với cô.');
+      _privateThreadsError =
+          apiErrorMessage(e, 'Không tải được tin nhắn riêng với cô.');
     }
     notifyListeners();
   }
@@ -866,11 +894,11 @@ class ParentProvider extends ChangeNotifier {
       return res.data?['success'] == true;
     } on DioException catch (e) {
       logError('cancelUnifiedRequest', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Hủy đơn thất bại';
+      _error = apiErrorMessage(e, 'Hủy đơn thất bại');
       notifyListeners();
       return false;
     } catch (e) {
-      _error = 'Lỗi khi hủy đơn: $e';
+      _error = apiErrorMessage(e, 'Lỗi khi hủy đơn');
       notifyListeners();
       return false;
     }
@@ -924,7 +952,7 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('submitClassTransfer', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Nộp đơn chuyển lớp thất bại';
+      _error = apiErrorMessage(e, 'Nộp đơn chuyển lớp thất bại');
       notifyListeners();
       return false;
     }
@@ -974,7 +1002,7 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('submitBusRegister', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Đăng ký xe buýt thất bại';
+      _error = apiErrorMessage(e, 'Đăng ký xe buýt thất bại');
       notifyListeners();
       return false;
     }
@@ -997,7 +1025,7 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('submitExtracurricularRegister', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Đăng ký ngoại khóa thất bại';
+      _error = apiErrorMessage(e, 'Đăng ký ngoại khóa thất bại');
       notifyListeners();
       return false;
     }
@@ -1022,7 +1050,7 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('submitMealRegister', e);
-      _error = e.response?.data?['message']?.toString() ?? 'Đăng ký ăn sáng thất bại';
+      _error = apiErrorMessage(e, 'Đăng ký ăn sáng thất bại');
       notifyListeners();
       return false;
     }
@@ -1044,12 +1072,8 @@ class ParentProvider extends ChangeNotifier {
       return true;
     } on DioException catch (e) {
       logError('submitOtherRequest', e);
-      final data = e.response?.data;
-      final serverMsg = data is Map ? data['message']?.toString() : null;
-      _error = serverMsg ??
-          (e.response == null
-              ? 'Không thể kết nối máy chủ. Vui lòng kiểm tra mạng và thử lại sau.'
-              : 'Lỗi máy chủ (${e.response?.statusCode}). Gửi đề nghị thất bại, vui lòng thử lại sau.');
+      _error = apiErrorMessage(
+          e, 'Gửi đề nghị thất bại, vui lòng thử lại sau.');
       notifyListeners();
       return false;
     } catch (e) {
@@ -1165,7 +1189,7 @@ class ParentProvider extends ChangeNotifier {
       return false;
     } on DioException catch (e) {
       logError('registerStudentFace', e);
-      _error = e.response?.data?['message']?.toString() ?? e.message;
+      _error = apiErrorMessage(e);
       _loading = false;
       notifyListeners();
       return false;

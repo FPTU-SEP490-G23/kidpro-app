@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
+import 'package:kidpro_mobile/core/utils/vn_phone_validator.dart';
 import 'package:kidpro_mobile/features/parent/models/parent_models.dart';
 import 'package:kidpro_mobile/features/parent/providers/parent_provider.dart';
 
@@ -131,11 +132,16 @@ class _AuthorizedGuardiansScreenState extends State<AuthorizedGuardiansScreen> {
                   TextFormField(
                     controller: phoneCtrl,
                     keyboardType: TextInputType.phone,
+                    maxLength: 10,
                     decoration: InputDecoration(
                       hintText: 'Ví dụ: 0908123456',
+                      helperText: '10 chữ số, bắt đầu bằng 0',
+                      errorMaxLines: 3,
+                      counterText: '',
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     ),
-                    validator: (v) => v == null || v.trim().length < 9 ? 'SĐT không hợp lệ' : null,
+                    // NFR-43: 10-digit Vietnamese rule, message explains how to fix it
+                    validator: (v) => validateVnPhone(v),
                   ),
                   const SizedBox(height: 14),
 
@@ -181,7 +187,7 @@ class _AuthorizedGuardiansScreenState extends State<AuthorizedGuardiansScreen> {
                         final guardian = AuthorizedGuardian(
                           studentId: prov.selectedStudentId,
                           fullName: nameCtrl.text.trim(),
-                          phoneNumber: phoneCtrl.text.trim(),
+                          phoneNumber: phoneCtrl.text.replaceAll(RegExp(r'\s'), ''),
                           relationshipToStudent: selectedRelation,
                           note: noteCtrl.text.trim().isNotEmpty ? noteCtrl.text.trim() : null,
                           isAllowedPickup: true,

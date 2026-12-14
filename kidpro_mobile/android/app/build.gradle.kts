@@ -5,6 +5,12 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// NFR-20: apply Google Services only when the Firebase config file is present
+// (see buildscript block in ../build.gradle.kts).
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "com.example.kidpro_mobile"
     compileSdk = flutter.compileSdkVersion

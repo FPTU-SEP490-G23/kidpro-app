@@ -36,6 +36,21 @@ class SecureStorageHelper {
   static Future<String?> getUserId() =>
       _storage.read(key: _userIdKey);
 
+  // Display name + e-mail of the signed-in account (shown offline / before /me answers)
+  static const _fullNameKey = 'user_full_name';
+  static const _emailKey = 'user_email';
+  static Future<void> saveDisplayInfo({String? fullName, String? email}) async {
+    if (fullName != null && fullName.trim().isNotEmpty) {
+      await _storage.write(key: _fullNameKey, value: fullName.trim());
+    }
+    if (email != null && email.trim().isNotEmpty) {
+      await _storage.write(key: _emailKey, value: email.trim());
+    }
+  }
+
+  static Future<String?> getFullName() => _storage.read(key: _fullNameKey);
+  static Future<String?> getEmail() => _storage.read(key: _emailKey);
+
   // Custom Base URL (IP/Host)
   static const _baseUrlKey = 'custom_base_url';
   static Future<void> saveCustomBaseUrl(String url) =>

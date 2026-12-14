@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:intl/intl.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
+import 'package:kidpro_mobile/core/utils/vn_phone_validator.dart';
 import 'package:kidpro_mobile/features/parent/models/parent_models.dart';
 import 'package:kidpro_mobile/features/parent/providers/parent_provider.dart';
 import 'package:kidpro_mobile/features/parent/screens/pickup_face_registration_screen.dart';
@@ -19,6 +20,9 @@ class EmergencyPickupScreen extends StatefulWidget {
 
 class _EmergencyPickupScreenState extends State<EmergencyPickupScreen>
     with SingleTickerProviderStateMixin {
+  // NFR-44: authorisations being revoked (busy indicator on the card)
+  final Set<int> _revokingIds = {};
+
   late TabController _tabController;
   final _formKey = GlobalKey<FormState>();
 
@@ -78,7 +82,7 @@ class _EmergencyPickupScreenState extends State<EmergencyPickupScreen>
       studentId: prov.selectedStudentId,
       studentName: prov.selectedStudentName,
       pickupPersonName: _nameCtrl.text.trim(),
-      pickupPersonPhone: _phoneCtrl.text.trim(),
+      pickupPersonPhone: _phoneCtrl.text.replaceAll(RegExp(r'\s'), ''),
       pinCode: _pinCtrl.text.trim().isNotEmpty ? _pinCtrl.text.trim() : null,
       validUntil: DateTime.now().add(const Duration(minutes: 60)),
     );
@@ -335,16 +339,17 @@ class _EmergencyPickupScreenState extends State<EmergencyPickupScreen>
             TextFormField(
               controller: _phoneCtrl,
               keyboardType: TextInputType.phone,
+              maxLength: 10,
               decoration: InputDecoration(
                 hintText: 'Ví dụ: 0912345678',
+                helperText: '10 chữ số, bắt đầu bằng 0',
+                errorMaxLines: 3,
+                counterText: '',
                 prefixIcon: const Icon(Icons.phone_outlined),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              validator: (v) {
-                if (v == null || v.trim().isEmpty) return 'Vui lòng nhập số điện thoại';
-                if (v.trim().length < 9) return 'Số điện thoại không hợp lệ';
-                return null;
-              },
+              // NFR-43: 10-digit Vietnamese rule, message explains how to fix it
+              validator: (v) => validateVnPhone(v),
             ),
             const SizedBox(height: 16),
 
@@ -479,6 +484,9 @@ class _EmergencyPickupScreenState extends State<EmergencyPickupScreen>
             itemBuilder: (context, index) {
               final item = prov.emergencyPickups[index];
               final isActive = item.isActive;
+              final isRevoked = !isActive && prov.isEmergencyPickupRevoked(item);
+              final isRevoking = item.authorizationId != null &&
+                  _revokingIds.contains(item.authorizationId);
               final dateFormat = DateFormat('HH:mm - dd/MM/yyyy');
 
               return Card(
@@ -513,11 +521,17 @@ class _EmergencyPickupScreenState extends State<EmergencyPickupScreen>
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
-                                  isActive ? 'CÒN HIỆU LỰC' : (item.status == 'EXPIRED' ? 'ĐÃ HẾT HẠN' : 'ĐÃ ĐÓN'),
+                                  isActive
+                                      ? 'CÒN HIỆU LỰC'
+                                      : (isRevoked
+                                          ? 'ĐÃ THU HỒI'
+                                          : (item.status == 'USED' ? 'ĐÃ ĐÓN' : 'ĐÃ HẾT HẠN')),
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.bold,
-                                    color: isActive ? AppColors.success : Colors.grey.shade700,
+                                    color: isActive
+                                        ? AppColors.success
+                                        : (isRevoked ? AppColors.error : Colors.grey.shade700),
                                   ),
                                 ),
                               ],
@@ -525,7 +539,9 @@ class _EmergencyPickupScreenState extends State<EmergencyPickupScreen>
                           ),
                           if (isActive && item.authorizationId != null)
                             TextButton.icon(
-                              onPressed: () async {
+                              onPressed: isRevoking
+                                  ? null
+                                  : () async {
                                 final confirm = await showDialog<bool>(
                                   context: context,
                                   builder: (ctx) => AlertDialog(
@@ -542,11 +558,32 @@ class _EmergencyPickupScreenState extends State<EmergencyPickupScreen>
                                   ),
                                 );
                                 if (confirm == true) {
-                                  await prov.revokeEmergencyPickup(item.authorizationId!);
+                                  // NFR-44: busy indicator + result message
+                                  final id = item.authorizationId!;
+                                  final messenger = ScaffoldMessenger.of(context);
+                                  setState(() => _revokingIds.add(id));
+                                  final ok = await prov.revokeEmergencyPickup(id);
+                                  if (!mounted) return;
+                                  setState(() => _revokingIds.remove(id));
+                                  messenger.showSnackBar(SnackBar(
+                                    backgroundColor: ok ? AppColors.success : AppColors.error,
+                                    content: Text(ok
+                                        ? 'Đã thu hồi mã đón của ${item.pickupPersonName}. Mã không còn hiệu lực.'
+                                        : (prov.lastRevokeError ??
+                                            'Không thu hồi được mã đón. Vui lòng thử lại.')),
+                                  ));
                                 }
                               },
-                              icon: const Icon(Icons.block, size: 16, color: AppColors.error),
-                              label: const Text('Thu hồi', style: TextStyle(color: AppColors.error, fontSize: 13)),
+                              icon: isRevoking
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2, color: AppColors.error),
+                                    )
+                                  : const Icon(Icons.block, size: 16, color: AppColors.error),
+                              label: Text(isRevoking ? 'Đang thu hồi...' : 'Thu hồi',
+                                  style: const TextStyle(color: AppColors.error, fontSize: 13)),
                             ),
                         ],
                       ),

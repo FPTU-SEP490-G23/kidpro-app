@@ -1,3 +1,17 @@
+// NFR-20: the Google Services plugin is only put on the classpath when
+// app/google-services.json exists, so the build keeps working without Firebase config.
+buildscript {
+    if (file("app/google-services.json").exists()) {
+        repositories {
+            google()
+            mavenCentral()
+        }
+        dependencies {
+            classpath("com.google.gms:google-services:4.4.3")
+        }
+    }
+}
+
 allprojects {
     repositories {
         google()

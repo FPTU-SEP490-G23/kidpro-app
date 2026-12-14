@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/features/teacher/providers/teacher_provider.dart';
 
@@ -83,7 +84,7 @@ class _LeaveRequestReviewScreenState extends State<LeaveRequestReviewScreen> {
               } catch (e) {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(e.toString()), backgroundColor: AppColors.error),
+                    SnackBar(content: Text(apiErrorMessage(e, 'Cập nhật thất bại')), backgroundColor: AppColors.error),
                   );
                 }
               }

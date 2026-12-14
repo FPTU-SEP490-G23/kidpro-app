@@ -16,6 +16,7 @@ class AttendanceScreen extends StatefulWidget {
 
 class _AttendanceScreenState extends State<AttendanceScreen> {
   DateTime _selectedDate = DateTime.now();
+  bool _dateResyncScheduled = false;
   String _searchQuery = '';
   AttendanceStatus? _filterStatus; // null means 'All'
   final TextEditingController _searchController = TextEditingController();
@@ -172,8 +173,62 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     }
   }
 
+  /// NFR-17: ask before saving when some children are still unmarked.
+  /// Returns true to save only the marked children, false to go back.
+  Future<bool> _confirmUnmarkedBeforeSave(int unmarked, int total) async {
+    final marked = total - unmarked;
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: AppColors.warning),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text('Còn bé chưa điểm danh',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+        content: Text(
+          marked == 0
+              ? 'Chưa có bé nào được điểm danh. Vui lòng điểm danh trước khi lưu.'
+              : 'Còn $unmarked/$total bé chưa được điểm danh.\n\n'
+                  'Nếu lưu ngay, hệ thống chỉ lưu $marked bé đã điểm danh. '
+                  'Các bé chưa điểm danh sẽ KHÔNG bị ghi vắng và phụ huynh không nhận thông báo vắng mặt.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Quay lại điểm danh'),
+          ),
+          if (marked > 0)
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('Chỉ lưu $marked bé đã điểm danh'),
+            ),
+        ],
+      ),
+    );
+    return result == true;
+  }
+
   Future<void> _saveBatch() async {
     final prov = context.read<TeacherProvider>();
+    final unmarked = prov.notArrivedCount;
+    if (unmarked > 0) {
+      final proceed = await _confirmUnmarkedBeforeSave(unmarked, prov.totalCount);
+      if (!proceed || !mounted) {
+        if (mounted && unmarked > 0) {
+          setState(() => _filterStatus = AttendanceStatus.notArrived);
+        }
+        return;
+      }
+    }
     final success = await prov.saveBatchAttendance(date: _selectedDate);
     if (mounted) {
       if (success) {
@@ -222,6 +277,21 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     final teacherProv = context.watch<TeacherProvider>();
     final isToday = DateUtils.isSameDay(_selectedDate, DateTime.now());
     final dateFormatted = _formatDateVietnamese(_selectedDate);
+
+    // NFR-34: another screen (home refresh, face scan) may have reloaded the shared list for
+    // today while this tab shows another date -> reload the selected date once.
+    final loadedDate = teacherProv.studentsDate;
+    if (!teacherProv.loading &&
+        loadedDate != null &&
+        !DateUtils.isSameDay(loadedDate, _selectedDate) &&
+        !_dateResyncScheduled) {
+      _dateResyncScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        await _loadData();
+        _dateResyncScheduled = false;
+      });
+    }
 
     // Filter students
     final filteredStudents = teacherProv.students.where((s) {
@@ -1080,6 +1150,8 @@ class _StudentDetailSheetState extends State<_StudentDetailSheet> {
   // UC-33: triệu chứng khi khám sức khỏe buổi sáng
   late TextEditingController _symptomsCtrl;
   late TextEditingController _tempCtrl;
+  // NFR-43: temperature error shown at the field
+  String? _tempError;
   TimeOfDay _checkInTime = TimeOfDay.now();
   String? _capturedPhotoUrl;
 
@@ -1155,6 +1227,9 @@ class _StudentDetailSheetState extends State<_StudentDetailSheet> {
     final tempText = _tempCtrl.text.trim().replaceAll(',', '.');
     final temp = tempText.isEmpty ? null : double.tryParse(tempText);
     if (tempText.isNotEmpty && (temp == null || temp < 34 || temp > 42)) {
+      setState(() => _tempError = temp == null
+          ? 'Thân nhiệt phải là số. Hãy nhập số từ 34.0 đến 42.0 °C (ví dụ 36.5)'
+          : 'Thân nhiệt ngoài khoảng cho phép. Hãy nhập số từ 34.0 đến 42.0 °C');
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Thân nhiệt không hợp lệ: nhập số từ 34.0 đến 42.0 °C'),
@@ -1299,6 +1374,7 @@ class _StudentDetailSheetState extends State<_StudentDetailSheet> {
             // ── Giờ đến & Thân nhiệt ──
             if (_status == AttendanceStatus.present || _status == AttendanceStatus.late) ...[
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
                     child: Column(
@@ -1347,8 +1423,13 @@ class _StudentDetailSheetState extends State<_StudentDetailSheet> {
                         TextField(
                           controller: _tempCtrl,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          onChanged: (_) {
+                            if (_tempError != null) setState(() => _tempError = null);
+                          },
                           decoration: InputDecoration(
                             hintText: '36.5',
+                            errorText: _tempError,
+                            errorMaxLines: 4,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                             filled: true,
                             fillColor: Colors.grey.shade50,

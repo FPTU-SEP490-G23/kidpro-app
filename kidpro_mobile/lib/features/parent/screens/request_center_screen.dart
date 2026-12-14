@@ -1,3 +1,4 @@
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
 import 'package:dio/dio.dart';
@@ -287,8 +288,7 @@ class _RequestCenterScreenState extends State<RequestCenterScreen> {
                   ok = true;
                   await prov.loadMyStudents();
                 } on DioException catch (e) {
-                  msg = (e.response?.data is Map ? e.response?.data['message']?.toString() : null) ??
-                      'Không lưu được gói bán trú.';
+                  msg = apiErrorMessage(e, 'Không lưu được gói bán trú.');
                 }
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(

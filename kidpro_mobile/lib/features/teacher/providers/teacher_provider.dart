@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/models/pickup_models.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/features/teacher/models/teacher_models.dart';
 
 class TeacherProvider extends ChangeNotifier {
@@ -25,6 +26,16 @@ class TeacherProvider extends ChangeNotifier {
   bool get hasApprovedClassAssignment => _myClasses.isNotEmpty;
   String? _classAssignmentsError;
   String? get classAssignmentsError => _classAssignmentsError;
+
+  // NFR-18: distinguish "loading / failed" from "truly no assigned class" on home.
+  bool _classesLoading = false;
+  bool _classesLoaded = false;
+  bool get classesLoading => _classesLoading;
+
+  /// True while the assignment list is not yet known (first load or reload in progress).
+  bool get classAssignmentsPending =>
+      _myClasses.isEmpty &&
+      (_classesLoading || (!_classesLoaded && _classAssignmentsError == null));
 
   bool _isApprovedAssignedClass(String classId) =>
       classId.isNotEmpty &&
@@ -136,6 +147,46 @@ class TeacherProvider extends ChangeNotifier {
       .length;
   int get totalCount => _students.length;
 
+  // NFR-38: the home screen "Sĩ số hiện diện thời gian thực" must always show TODAY,
+  // even when the Điểm danh tab currently shows another date.
+  DateTime? _studentsDate;
+  /// Date (yyyy-MM-dd, local) of the attendance data currently in [students].
+  DateTime? get studentsDate => _studentsDate;
+  Map<String, AttendanceStatus> _todayStatuses = {};
+
+  static DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+  static bool _isSameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  bool get _studentsAreToday =>
+      _studentsDate != null && _isSameDay(_studentsDate!, DateTime.now());
+
+  Iterable<AttendanceStatus> get _todayStatusList => _studentsAreToday
+      ? _students.map((s) => s.status)
+      : _todayStatuses.values;
+
+  @override
+  void notifyListeners() {
+    // Keep today's snapshot in step with local changes made while today's list is shown.
+    if (_studentsAreToday) {
+      _todayStatuses = {for (final s in _students) s.id: s.status};
+    }
+    super.notifyListeners();
+  }
+
+  int get todayTotalCount => _todayStatusList.length;
+  int get todayPresentCount =>
+      _todayStatusList.where((s) => s == AttendanceStatus.present).length;
+  int get todayLateCount =>
+      _todayStatusList.where((s) => s == AttendanceStatus.late).length;
+  int get todayOnLeaveCount =>
+      _todayStatusList.where((s) => s == AttendanceStatus.onLeave).length;
+  int get todayAbsentUnexcusedCount => _todayStatusList
+      .where((s) => s == AttendanceStatus.absentUnexcused)
+      .length;
+  int get todayNotArrivedCount =>
+      _todayStatusList.where((s) => s == AttendanceStatus.notArrived).length;
+
   // ─────────────────────────────────────────────────────────────
   // 0. Khởi tạo & Quản lý Lớp học thực tế từ Supabase
   // ─────────────────────────────────────────────────────────────
@@ -165,6 +216,8 @@ class TeacherProvider extends ChangeNotifier {
   }
 
   Future<void> loadMyClasses() async {
+    _classesLoading = true;
+    if (_myClasses.isEmpty) notifyListeners();
     try {
       final res = await _dio.get('/api/teachers/my-classes');
       final data = res.data;
@@ -175,6 +228,8 @@ class TeacherProvider extends ChangeNotifier {
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
       _classAssignmentsError = null;
+      _classesLoaded = true;
+      _classesLoading = false;
 
       if (_myClasses.isEmpty) {
         _clearClassAssignmentData();
@@ -199,6 +254,9 @@ class TeacherProvider extends ChangeNotifier {
         e,
         'Không kiểm tra được trạng thái phân công lớp.',
       );
+      // Do not claim "no assigned class" when the request itself failed
+      _studentsError = _classAssignmentsError;
+      _classesLoading = false;
       notifyListeners();
     }
   }
@@ -213,6 +271,8 @@ class TeacherProvider extends ChangeNotifier {
 
   void _clearSelectedClassData() {
     _students = [];
+    _studentsDate = null;
+    _todayStatuses = {};
     _studentsError = null;
     _latePickups = [];
     _latePickupsError = null;
@@ -445,16 +505,9 @@ class TeacherProvider extends ChangeNotifier {
   String _isoDate(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-  String _dioMessage(DioException e, String fallback) {
-    final resData = e.response?.data;
-    if (resData is Map && resData['message'] != null)
-      return resData['message'].toString();
-    if (e.type == DioExceptionType.connectionError ||
-        e.type == DioExceptionType.connectionTimeout) {
-      return 'Không kết nối được máy chủ';
-    }
-    return fallback;
-  }
+  String _dioMessage(DioException e, String fallback) =>
+      apiErrorMessage(e, fallback);
+
 
   Future<void> selectClass(String classId) async {
     if (!_isApprovedAssignedClass(classId)) return;
@@ -490,6 +543,7 @@ class TeacherProvider extends ChangeNotifier {
       }
       if (!_isApprovedAssignedClass(classId)) {
         _students = [];
+        _studentsDate = null;
         _studentsError = 'Tài khoản chưa có phân công lớp được phê duyệt.';
       } else {
         final res = await _dio.get(ApiEndpoints.teacherClassStudents(classId));
@@ -501,12 +555,29 @@ class TeacherProvider extends ChangeNotifier {
             .map((e) => TeacherStudent.fromJson(e as Map<String, dynamic>))
             .toList();
 
+        final target = _dateOnly(date ?? DateTime.now());
+        final isToday = _isSameDay(target, DateTime.now());
+        // NFR-34: the class student list carries TODAY's status. For any other date start
+        // from "chưa điểm danh" and only apply what is stored for that date.
+        if (!isToday) {
+          for (final s in _students) {
+            s.status = AttendanceStatus.notArrived;
+            s.checkInTime = null;
+            s.checkOutTime = null;
+            s.notes = null;
+            s.temperature = null;
+            s.guardianName = null;
+            s.photoUrl = null;
+            s.symptoms = null;
+            s.checkInMethod = null;
+          }
+        }
+        _studentsDate = target;
+
         // Đồng bộ dữ liệu điểm danh đã lưu trong ngày (nếu có)
         try {
-          final targetDate = (date ?? DateTime.now())
-              .toIso8601String()
-              .split('T')
-              .first;
+          final targetDate =
+              '${target.year.toString().padLeft(4, '0')}-${target.month.toString().padLeft(2, '0')}-${target.day.toString().padLeft(2, '0')}';
           final attRes = await _dio.get(
             '/api/teachers/attendance',
             queryParameters: {'classId': classId, 'date': targetDate},
@@ -564,11 +635,15 @@ class TeacherProvider extends ChangeNotifier {
         } catch (attErr) {
           log('loadAttendance optional sync note: $attErr');
         }
+        if (isToday) {
+          _todayStatuses = {for (final s in _students) s.id: s.status};
+        }
       }
       _error = null;
     } catch (e) {
       log('loadStudents error: $e');
       _students = [];
+      _studentsDate = null;
       _studentsError = _apiMessage(
         e,
         'Không tải được danh sách học sinh. Vui lòng thử lại.',
@@ -709,8 +784,20 @@ class TeacherProvider extends ChangeNotifier {
         return false;
       }
 
+      // NFR-17: unmarked children are never sent, so the backend does not record them
+      // as absent nor notify their parents.
+      final markedStudents = validStudents
+          .where((s) => s.status != AttendanceStatus.notArrived)
+          .toList();
+      if (markedStudents.isEmpty) {
+        _error = 'Chưa có bé nào được điểm danh. Vui lòng điểm danh trước khi lưu.';
+        _loading = false;
+        notifyListeners();
+        return false;
+      }
+
       // Ảnh lúc đón chụp trên máy -> tải lên cloud trước khi lưu (để xem lại được sau khi tải lại)
-      for (final s in validStudents) {
+      for (final s in markedStudents) {
         if (s.photoUrl != null &&
             s.photoUrl!.isNotEmpty &&
             !s.photoUrl!.startsWith('http')) {
@@ -718,7 +805,7 @@ class TeacherProvider extends ChangeNotifier {
         }
       }
 
-      final records = validStudents.map((s) {
+      final records = markedStudents.map((s) {
         String statusStr;
         switch (s.status) {
           case AttendanceStatus.present:
@@ -731,7 +818,7 @@ class TeacherProvider extends ChangeNotifier {
             statusStr = 'ABSENT_WITH_LEAVE';
             break;
           case AttendanceStatus.absentUnexcused:
-          case AttendanceStatus.notArrived:
+          case AttendanceStatus.notArrived: // filtered out above
             statusStr = 'ABSENT_WITHOUT_LEAVE';
             break;
         }
@@ -766,17 +853,18 @@ class TeacherProvider extends ChangeNotifier {
         },
       );
 
+      // NFR-34 / TC-REL-005: show what the server stored (e.g. PRESENT after 08:30 is
+      // stored as LATE), so the app shows the same figures as the web.
+      try {
+        await loadStudents(_currentClassId, date ?? DateTime.now());
+      } catch (_) {}
+
       _loading = false;
       notifyListeners();
       return true;
     } on DioException catch (dioErr) {
       final resData = dioErr.response?.data;
-      String msg = 'Lỗi lưu điểm danh';
-      if (resData is Map && resData['message'] != null) {
-        msg = resData['message'].toString();
-      } else if (dioErr.message != null) {
-        msg = dioErr.message!;
-      }
+      final msg = apiErrorMessage(dioErr, 'Lỗi lưu điểm danh');
       log('saveBatchAttendance DioException: $msg, data: $resData');
       _error = msg;
       _loading = false;
@@ -784,7 +872,7 @@ class TeacherProvider extends ChangeNotifier {
       return false;
     } catch (e) {
       log('saveBatchAttendance error: $e');
-      _error = 'Lỗi lưu điểm danh: $e';
+      _error = apiErrorMessage(e, 'Lỗi lưu điểm danh');
       _loading = false;
       notifyListeners();
       return false;
@@ -1197,16 +1285,8 @@ class TeacherProvider extends ChangeNotifier {
     if (_latePickups.any((r) => r.studentId == studentId)) loadLatePickups();
   }
 
-  String _apiMessage(Object e, String fallback) {
-    if (e is DioException) {
-      final data = e.response?.data;
-      if (data is Map && data['message'] != null)
-        return data['message'].toString();
-      if (e.response == null)
-        return 'Không kết nối được máy chủ. Vui lòng kiểm tra mạng.';
-    }
-    return fallback;
-  }
+  String _apiMessage(Object e, String fallback) => apiErrorMessage(e, fallback);
+
 
   // ─────────────────────────────────────────────────────────────
   // 3. Late Pickup (G5-UC-05, BR-020)

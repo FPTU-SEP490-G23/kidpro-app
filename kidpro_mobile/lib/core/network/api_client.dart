@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:kidpro_mobile/core/storage/secure_storage_helper.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 
 /// Dio HTTP client configured for KidPro backend.
 class ApiClient {
@@ -24,6 +25,9 @@ class ApiClient {
       receiveTimeout: const Duration(seconds: 15),
       headers: {'Content-Type': 'application/json'},
     ));
+    // NFR-16: map network/HTTP errors to Vietnamese before any other handler sees them
+    installVietnameseDioErrors();
+    dio.interceptors.add(VietnameseErrorInterceptor());
     dio.interceptors.add(AuthInterceptor(dio));
     _loadSavedBaseUrl();
   }

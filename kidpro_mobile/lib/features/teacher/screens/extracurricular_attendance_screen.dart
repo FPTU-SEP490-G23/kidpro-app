@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/features/teacher/providers/teacher_provider.dart';
 
@@ -106,7 +107,7 @@ class _ExtracurricularAttendanceScreenState extends State<ExtracurricularAttenda
       if (!mounted) return;
       setState(() {
         _students = [];
-        _error = e.toString().replaceFirst('Exception: ', '');
+        _error = apiErrorMessage(e, 'Không tải được danh sách lớp năng khiếu');
       });
     } finally {
       if (mounted) setState(() => _loadingSheet = false);

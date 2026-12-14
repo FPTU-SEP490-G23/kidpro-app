@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
@@ -47,13 +48,7 @@ class _SurveyQuestion {
         options = (j['options'] as List? ?? []).map((e) => e.toString()).toList();
 }
 
-String _errorMessage(Object e, String fallback) {
-  if (e is DioException) {
-    final data = e.response?.data;
-    if (data is Map && data['message'] != null) return data['message'].toString();
-  }
-  return fallback;
-}
+String _errorMessage(Object e, String fallback) => apiErrorMessage(e, fallback);
 
 /// Danh sách khảo sát đang mở. [openTitle]: tự mở khảo sát có tiêu đề này (khi bấm từ thông báo).
 class SurveyListScreen extends StatefulWidget {

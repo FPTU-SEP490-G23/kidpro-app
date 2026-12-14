@@ -267,6 +267,38 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
   // ==========================================
   // TAB 2: SỔ ĐIỂM DANH ĐIỆN TỬ
   // ==========================================
+  static ({String label, Color color, IconData icon}) _attendanceStatusView(
+      String? status) {
+    switch ((status ?? '').trim().toUpperCase()) {
+      case 'PRESENT':
+      case 'CO_MAT':
+        return (label: 'Có mặt', color: AppColors.success, icon: Icons.check);
+      case 'LATE':
+      case 'DI_MUON':
+        return (label: 'Đi muộn', color: Colors.orange.shade700, icon: Icons.access_time);
+      case 'ABSENT_WITH_LEAVE':
+      case 'ON_LEAVE':
+      case 'EXCUSED_ABSENCE':
+      case 'ABSENT_PERMITTED':
+      case 'NGHI_PHEP':
+        return (label: 'Nghỉ có phép', color: AppColors.warning, icon: Icons.event_busy);
+      case 'ABSENT_WITHOUT_LEAVE':
+      case 'ABSENT_UNPERMITTED':
+      case 'ABSENT':
+      case 'NGHI_KHONG_PHEP':
+        return (label: 'Nghỉ không phép', color: AppColors.error, icon: Icons.close);
+      case 'EARLY_LEAVE':
+      case 'LEFT_EARLY':
+        return (label: 'Về sớm', color: Colors.orange.shade700, icon: Icons.logout);
+      case '':
+      case 'NOT_ARRIVED':
+      case 'PENDING':
+        return (label: 'Chưa điểm danh', color: Colors.grey.shade600, icon: Icons.hourglass_empty);
+      default:
+        return (label: status!, color: Colors.grey.shade600, icon: Icons.help_outline);
+    }
+  }
+
   Widget _buildAttendanceTab(ParentProvider prov) {
     if (prov.attendances.isEmpty) {
       return _buildEmptyState(
@@ -284,15 +316,11 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
         itemCount: prov.attendances.length,
         itemBuilder: (context, idx) {
           final item = prov.attendances[idx];
-          final isPresent = item.status == 'PRESENT' || item.status == 'CO_MAT';
-          final isOnLeave = item.status == 'ON_LEAVE' || item.status == 'NGHI_PHEP';
-
-          Color statusColor = isPresent
-              ? AppColors.success
-              : (isOnLeave ? AppColors.warning : AppColors.error);
-          String statusText = isPresent
-              ? 'Có mặt'
-              : (isOnLeave ? 'Nghỉ có phép' : 'Vắng mặt');
+          // NFR-31: map every attendance status (LATE / ABSENT_WITH_LEAVE were shown as 'Vắng mặt')
+          final view = _attendanceStatusView(item.status);
+          final Color statusColor = view.color;
+          final String statusText = view.label;
+          final IconData statusIcon = view.icon;
 
           return Card(
             margin: const EdgeInsets.only(bottom: 12),
@@ -305,7 +333,7 @@ class _RecordsOverviewScreenState extends State<RecordsOverviewScreen>
                     radius: 20,
                     backgroundColor: statusColor.withOpacity(0.12),
                     child: Icon(
-                      isPresent ? Icons.check : (isOnLeave ? Icons.event_busy : Icons.close),
+                      statusIcon,
                       color: statusColor,
                       size: 20,
                     ),

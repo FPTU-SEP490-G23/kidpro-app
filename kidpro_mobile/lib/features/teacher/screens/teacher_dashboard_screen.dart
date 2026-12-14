@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/features/auth/providers/auth_provider.dart';
+import 'package:kidpro_mobile/features/auth/models/auth_models.dart';
 import 'package:kidpro_mobile/features/teacher/providers/teacher_provider.dart';
 import 'package:kidpro_mobile/features/teacher/screens/parent_pickup_camera_screen.dart';
 
@@ -30,6 +31,26 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<TeacherProvider>().initTeacherData();
     });
+  }
+
+  /// NFR-36: never show a made-up name. Uses the account's name, else its e-mail,
+  /// else a neutral title while the profile could not be loaded.
+  String _teacherDisplayName(UserProfile? user) {
+    final name = user?.fullName?.trim() ?? '';
+    if (name.isNotEmpty) return name;
+    final email = user?.email.trim() ?? '';
+    if (email.isNotEmpty) return email;
+    return 'Giáo viên';
+  }
+
+  /// Reloads the class data AND the teacher profile (NFR-36: "Thử lại" / pull to refresh).
+  Future<void> _reloadAll() async {
+    final auth = context.read<AuthProvider>();
+    final teacherProv = context.read<TeacherProvider>();
+    await Future.wait([
+      auth.refreshProfile(),
+      teacherProv.initTeacherData(),
+    ]);
   }
 
   String _getTimeGreeting() {
@@ -108,7 +129,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
       body: SafeArea(
         child: RefreshIndicator(
           color: AppColors.primary,
-          onRefresh: () => teacherProv.initTeacherData(),
+          onRefresh: _reloadAll,
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
@@ -124,7 +145,62 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                   delegate: SliverChildListDelegate([
                     const SizedBox(height: 12),
 
-                    if (!teacherProv.hasApprovedClassAssignment) ...[
+                    // NFR-18: loading / error states must not look like "no assigned class"
+                    if (teacherProv.classAssignmentsPending)
+                      Container(
+                        margin: const EdgeInsets.symmetric(vertical: 16),
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Column(
+                          children: [
+                            CircularProgressIndicator(color: AppColors.primary),
+                            SizedBox(height: 14),
+                            Text('Đang tải thông tin lớp được phân công...'),
+                          ],
+                        ),
+                      )
+                    else if (!teacherProv.hasApprovedClassAssignment &&
+                        teacherProv.classAssignmentsError != null)
+                      Container(
+                        margin: const EdgeInsets.symmetric(vertical: 16),
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.red.shade200),
+                        ),
+                        child: Column(
+                          children: [
+                            Icon(Icons.wifi_off_rounded, size: 56, color: Colors.red.shade400),
+                            const SizedBox(height: 14),
+                            const Text(
+                              'Không tải được dữ liệu',
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              teacherProv.classAssignmentsError!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13, color: Colors.grey.shade700, height: 1.5),
+                            ),
+                            const SizedBox(height: 16),
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: const Text('Thử lại'),
+                              onPressed: _reloadAll,
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (!teacherProv.hasApprovedClassAssignment) ...[
                       Container(
                         margin: const EdgeInsets.symmetric(vertical: 16),
                         padding: const EdgeInsets.all(24),
@@ -150,8 +226,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              teacherProv.classAssignmentsError ??
-                                  'Thầy/Cô chỉ có thể xem thông tin lớp sau khi Ban Giám hiệu phê duyệt phân công lớp.\n\nVui lòng liên hệ Giáo vụ nếu cần kiểm tra trạng thái phân công.',
+                              'Thầy/Cô chỉ có thể xem thông tin lớp sau khi Ban Giám hiệu phê duyệt phân công lớp.\n\nVui lòng liên hệ Giáo vụ nếu cần kiểm tra trạng thái phân công.',
                               textAlign: TextAlign.center,
                               style: TextStyle(fontSize: 13, color: Colors.grey.shade700, height: 1.5),
                             ),
@@ -301,7 +376,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                       ),
                     ),
                     Text(
-                      user?.fullName ?? 'Cô Nguyễn Thị Mai',
+                      _teacherDisplayName(user),
                       style: const TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w800,
@@ -338,7 +413,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                               child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
                             )
                           : const Icon(Icons.sync_rounded, color: AppColors.primary, size: 22),
-                      onPressed: () => teacherProv.initTeacherData(),
+                      onPressed: _reloadAll,
                     ),
                     IconButton(
                       tooltip: 'Đăng xuất',
@@ -376,9 +451,13 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    teacherProv.myClasses.isEmpty
-                        ? 'Chưa được phân công lớp'
-                        : 'Lớp: ${teacherProv.currentClassName}',
+                    teacherProv.classAssignmentsPending
+                        ? 'Đang tải thông tin lớp...'
+                        : teacherProv.myClasses.isEmpty
+                            ? (teacherProv.classAssignmentsError != null
+                                ? 'Không tải được thông tin lớp'
+                                : 'Chưa được phân công lớp')
+                            : 'Lớp: ${teacherProv.currentClassName}',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
@@ -396,7 +475,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                   child: Text(
                     teacherProv.myClasses.isEmpty
                         ? '0 học sinh'
-                        : '${teacherProv.totalCount} học sinh',
+                        : '${teacherProv.todayTotalCount} học sinh',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -448,11 +527,13 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
   }
 
   Widget _buildHeroOverviewCard(TeacherProvider teacherProv) {
-    final total = teacherProv.totalCount;
-    final present = teacherProv.presentCount;
-    final late = teacherProv.lateCount;
-    final onLeave = teacherProv.onLeaveCount;
-    final notArrived = teacherProv.notArrivedCount;
+    // NFR-38: always today's figures, independent of the date chosen on the Điểm danh tab
+    final total = teacherProv.todayTotalCount;
+    final present = teacherProv.todayPresentCount;
+    final late = teacherProv.todayLateCount;
+    final onLeave = teacherProv.todayOnLeaveCount;
+    final absentUnexcused = teacherProv.todayAbsentUnexcusedCount;
+    final notArrived = teacherProv.todayNotArrivedCount;
 
     final double presentRatio = total > 0 ? (present + late) / total : 0.0;
     final int percentInt = (presentRatio * 100).toInt();
@@ -595,7 +676,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                 ),
                 const SizedBox(height: 16),
 
-                // 4 Status Pill Grid
+                // 5 Status Pill Grid (today)
                 Row(
                   children: [
                     Expanded(
@@ -606,7 +687,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                         icon: Icons.check_circle_rounded,
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     Expanded(
                       child: _buildHeroStatPill(
                         label: 'Đi muộn',
@@ -615,7 +696,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                         icon: Icons.access_time_filled_rounded,
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     Expanded(
                       child: _buildHeroStatPill(
                         label: 'Có phép',
@@ -624,7 +705,16 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                         icon: Icons.event_busy_rounded,
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: _buildHeroStatPill(
+                        label: 'Vắng KP',
+                        count: absentUnexcused,
+                        color: const Color(0xFFEF4444),
+                        icon: Icons.cancel_rounded,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
                     Expanded(
                       child: _buildHeroStatPill(
                         label: 'Chưa đến',
@@ -1099,7 +1189,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
       widgets.add(const SizedBox(height: 8));
       widgets.add(_ModernActionCard(
         title: 'Điểm danh Đến Lớp Buổi Sáng',
-        subtitle: '${prov.presentCount + prov.lateCount}/${prov.totalCount} bé đã đến lớp hôm nay',
+        subtitle: '${prov.todayPresentCount + prov.todayLateCount}/${prov.todayTotalCount} bé đã đến lớp hôm nay',
         tag: 'G5-UC-01',
         icon: Icons.how_to_reg_rounded,
         color: AppColors.primary,

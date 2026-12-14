@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:kidpro_mobile/core/network/api_error.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
@@ -57,8 +58,7 @@ class _DailyMenuScreenState extends State<DailyMenuScreen> {
       _dishes = ((data['dishes'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
       _trays = ((data['trayPhotos'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
     } on DioException catch (e) {
-      _error = (e.response?.data is Map ? e.response?.data['message']?.toString() : null) ??
-          'Không tải được thực đơn. Vui lòng thử lại.';
+      _error = apiErrorMessage(e, 'Không tải được thực đơn. Vui lòng thử lại.');
       _dishes = [];
       _trays = [];
     }
