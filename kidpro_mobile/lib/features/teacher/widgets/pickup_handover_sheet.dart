@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:kidpro_mobile/core/constants/app_colors.dart';
@@ -13,15 +11,20 @@ import 'package:kidpro_mobile/features/teacher/widgets/pickup_face_check.dart';
 /// Mọi người đón, kể cả bố mẹ, đều phải quét mặt:
 /// 1–3. Quét mặt → khớp thì bàn giao luôn (4).
 /// 4B–6B. Không khớp → cô đối chiếu ảnh đăng ký: đúng người thì bàn giao,
-/// không đúng thì báo động (7B), giữ bé an toàn và gọi xác minh (8B).
+/// không đúng thì gửi thông báo cho phụ huynh (7B), giữ bé an toàn và gọi xác minh (8B).
 /// Chưa đăng ký ảnh: không có gì để đối chiếu, không bàn giao, gọi bố mẹ.
 /// Trả về thông báo thành công, hoặc null nếu giáo viên đóng bảng.
-Future<String?> showPickupHandoverSheet(BuildContext context, TeacherStudent student) {
+Future<String?> showPickupHandoverSheet(
+  BuildContext context,
+  TeacherStudent student,
+) {
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
     builder: (_) => _PickupHandoverSheet(student: student),
   );
 }
@@ -40,7 +43,6 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
   String? _loadError;
   PickupPerson? _selected;
   PickupFaceVerification? _face;
-  Uint8List? _scannedPhoto;
   PickupStrangerAlert? _alert;
   bool _submitting = false;
   String? _submitError;
@@ -48,7 +50,12 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
   /// Bố mẹ của bé để giáo viên gọi khi không được bàn giao.
   List<({String name, String? phone})> get _parentContacts => (_persons ?? [])
       .where((p) => p.parentContact)
-      .map((p) => (name: '${p.relationship ?? 'Phụ huynh'} ${p.fullName}', phone: p.phoneNumber))
+      .map(
+        (p) => (
+          name: '${p.relationship ?? 'Phụ huynh'} ${p.fullName}',
+          phone: p.phoneNumber,
+        ),
+      )
       .toList();
 
   @override
@@ -58,7 +65,9 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
   }
 
   Future<void> _load() async {
-    final (persons, message) = await context.read<TeacherProvider>().loadPickupPersons(widget.student.id);
+    final (persons, message) = await context
+        .read<TeacherProvider>()
+        .loadPickupPersons(widget.student.id);
     if (!mounted) return;
     setState(() {
       _persons = persons;
@@ -71,7 +80,6 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
     setState(() {
       _selected = person;
       _face = null;
-      _scannedPhoto = null;
       _alert = null;
       _submitError = null;
     });
@@ -95,7 +103,9 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
       _submitting = true;
       _submitError = null;
     });
-    final (ok, message) = await context.read<TeacherProvider>().confirmPickupFaceManually(face.verificationId);
+    final (ok, message) = await context
+        .read<TeacherProvider>()
+        .confirmPickupFaceManually(face.verificationId);
     if (!mounted) return;
     if (!ok) {
       setState(() {
@@ -108,7 +118,7 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
     await _handover();
   }
 
-  /// 6B (No) → 7B: gửi cảnh báo người lạ; 8B: giữ bé, gọi xác minh.
+  /// 6B (No) → 7B: báo phụ huynh; 8B: giữ bé, gọi xác minh.
   Future<void> _raiseAlert() async {
     final face = _face;
     if (face == null || _submitting) return;
@@ -116,10 +126,11 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
       _submitting = true;
       _submitError = null;
     });
-    final (alert, message) = await context.read<TeacherProvider>().raisePickupStrangerAlert(
+    final (alert, message) = await context
+        .read<TeacherProvider>()
+        .raisePickupStrangerAlert(
           verificationId: face.verificationId,
           studentId: widget.student.id,
-          photoBytes: _scannedPhoto,
         );
     if (!mounted) return;
     setState(() {
@@ -136,7 +147,9 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
       _submitting = true;
       _submitError = null;
     });
-    final (success, message) = await context.read<TeacherProvider>().checkoutStudent(
+    final (success, message) = await context
+        .read<TeacherProvider>()
+        .checkoutStudent(
           widget.student.id,
           guardianId: person.isGuardian ? person.guardianId : null,
           faceVerificationId: _face?.verificationId,
@@ -166,13 +179,22 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
             child: Container(
               width: 40,
               height: 4,
-              decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2)),
+              decoration: BoxDecoration(
+                color: Colors.grey.shade300,
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
           ),
           const SizedBox(height: 14),
-          Text('Trả bé ${widget.student.fullName}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          Text(
+            'Trả bé ${widget.student.fullName}',
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
           const SizedBox(height: 4),
-          Text('Chọn người đang đến đón bé', style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600)),
+          Text(
+            'Chọn người đang đến đón bé',
+            style: TextStyle(fontSize: 12.5, color: Colors.grey.shade600),
+          ),
           const SizedBox(height: 16),
           ..._buildPersonList(),
           if (_selected != null) ...[
@@ -181,7 +203,13 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
           ],
           if (_submitError != null) ...[
             const SizedBox(height: 12),
-            Text(_submitError!, style: const TextStyle(color: AppColors.error, fontWeight: FontWeight.w600)),
+            Text(
+              _submitError!,
+              style: const TextStyle(
+                color: AppColors.error,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ],
         ],
       ),
@@ -193,7 +221,8 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
     if (!person.faceRegistered) {
       return [
         CallParentsCard(
-          title: '${person.fullName} chưa đăng ký ảnh khuôn mặt nên không thể xác minh để đón bé. '
+          title:
+              '${person.fullName} chưa đăng ký ảnh khuôn mặt nên không thể xác minh để đón bé. '
               'Phụ huynh cần đăng ký ảnh trên app.',
           parents: _parentContacts,
         ),
@@ -211,24 +240,34 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
         personName: person.fullName,
         guardianId: person.guardianId,
         onResult: _onFaceResult,
-        onCaptured: (bytes) => _scannedPhoto = bytes,
       ),
       if (face != null && face.matched && _submitting) ...[
         const SizedBox(height: 14),
         const Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
             SizedBox(width: 10),
-            Text('Khuôn mặt khớp, đang bàn giao trẻ...', style: TextStyle(fontWeight: FontWeight.w600)),
+            Text(
+              'Khuôn mặt khớp, đang bàn giao trẻ...',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
           ],
         ),
       ],
       // 5B → 6B: xem ảnh đăng ký (ở khung trên) và quyết định
-      if (face != null && !face.matched && face.hasReference && alert == null) ...[
+      if (face != null &&
+          !face.matched &&
+          face.hasReference &&
+          alert == null) ...[
         const SizedBox(height: 14),
         ManualReviewButtons(
-          question: 'Đối chiếu "Ảnh đã đăng ký" với người đang đứng trước mặt: '
+          question:
+              'Đối chiếu "Ảnh đã đăng ký" với người đang đứng trước mặt: '
               'có đúng là ${person.fullName} không?',
           busy: _submitting,
           onValid: _confirmByPhoto,
@@ -238,11 +277,12 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
       if (face != null && !face.matched && !face.hasReference) ...[
         const SizedBox(height: 14),
         CallParentsCard(
-          title: '${person.fullName} chưa có ảnh khuôn mặt hợp lệ để đối chiếu.',
+          title:
+              '${person.fullName} chưa có ảnh khuôn mặt hợp lệ để đối chiếu.',
           parents: _parentContacts,
         ),
       ],
-      // 7B → 8B: đã báo động, giữ bé an toàn và gọi xác minh
+      // 7B → 8B: đã thông báo phụ huynh, giữ bé an toàn và gọi xác minh
       if (alert != null) ...[
         const SizedBox(height: 14),
         CallParentsCard(
@@ -270,12 +310,21 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
     }
     final persons = _persons;
     if (persons == null) {
-      return const [Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()))];
+      return const [
+        Center(
+          child: Padding(
+            padding: EdgeInsets.all(16),
+            child: CircularProgressIndicator(),
+          ),
+        ),
+      ];
     }
     if (persons.isEmpty) {
       return const [
-        Text('Bé chưa có phụ huynh hay người đón nào trên hệ thống. Liên hệ BGH trước khi trả trẻ.',
-            style: TextStyle(color: AppColors.error)),
+        Text(
+          'Bé chưa có phụ huynh hay người đón nào trên hệ thống. Liên hệ BGH trước khi trả trẻ.',
+          style: TextStyle(color: AppColors.error),
+        ),
       ];
     }
     return persons.map((p) {
@@ -285,7 +334,10 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
         margin: const EdgeInsets.only(bottom: 8),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: selected ? AppColors.primary : Colors.grey.shade300, width: selected ? 2 : 1),
+          side: BorderSide(
+            color: selected ? AppColors.primary : Colors.grey.shade300,
+            width: selected ? 2 : 1,
+          ),
         ),
         child: ListTile(
           onTap: _submitting ? null : () => _select(p),
@@ -301,7 +353,10 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
                     ),
             ),
           ),
-          title: Text(p.fullName, style: const TextStyle(fontWeight: FontWeight.w700)),
+          title: Text(
+            p.fullName,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
           subtitle: Text(
             '${p.relationship ?? (p.isGuardian ? 'Người đón thường xuyên' : 'Phụ huynh')}'
             '${p.phoneNumber != null ? '  •  ${p.phoneNumber}' : ''}',
@@ -329,8 +384,15 @@ class _PickupHandoverSheetState extends State<_PickupHandoverSheet> {
         color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(6),
       ),
-      child: Text(label,
-          textAlign: TextAlign.center, style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.w700)),
+      child: Text(
+        label,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: 10,
+          color: color,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
     );
   }
 }

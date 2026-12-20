@@ -101,11 +101,16 @@ class StrangerAlert {
     final rawTime = json['createdAt'] ?? json['timestamp'];
     return StrangerAlert(
       id: (json['logId'] ?? json['id'] ?? json['faceLogId'] ?? '').toString(),
-      snapshotUrl: json['snapshotUrl'] as String? ?? json['photoUrl'] as String?,
-      detectedAt: rawTime is String ? (DateTime.tryParse(rawTime) ?? DateTime.now()) : DateTime.now(),
-      confidence: ((json['confidenceScore'] ?? json['confidence']) as num?)?.toDouble(),
+      snapshotUrl:
+          json['snapshotUrl'] as String? ?? json['photoUrl'] as String?,
+      detectedAt: rawTime is String
+          ? (DateTime.tryParse(rawTime) ?? DateTime.now())
+          : DateTime.now(),
+      confidence: ((json['confidenceScore'] ?? json['confidence']) as num?)
+          ?.toDouble(),
       isResolved: json['isResolved'] as bool? ?? false,
-      resolutionNote: (json['resolutionNotes'] ?? json['resolutionNote']) as String?,
+      resolutionNote:
+          (json['resolutionNotes'] ?? json['resolutionNote']) as String?,
     );
   }
 }
@@ -506,8 +511,9 @@ class LatePickupRecord {
 
 class LateCareRequestRecord {
   final int requestId;
-  final String studentId;
-  final String studentName;
+  final String requestType;
+  final String? studentId;
+  final String? studentName;
   final String requestDate;
   final String status;
   final String? note;
@@ -515,8 +521,9 @@ class LateCareRequestRecord {
 
   const LateCareRequestRecord({
     required this.requestId,
-    required this.studentId,
-    required this.studentName,
+    this.requestType = 'STUDENT_CARE',
+    this.studentId,
+    this.studentName,
     required this.requestDate,
     required this.status,
     this.note,
@@ -526,8 +533,9 @@ class LateCareRequestRecord {
   factory LateCareRequestRecord.fromJson(Map<String, dynamic> json) =>
       LateCareRequestRecord(
         requestId: (json['requestId'] as num).toInt(),
-        studentId: json['studentId']?.toString() ?? '',
-        studentName: json['studentName'] as String? ?? 'Bé',
+        requestType: json['requestType'] as String? ?? 'STUDENT_CARE',
+        studentId: json['studentId']?.toString(),
+        studentName: json['studentName'] as String?,
         requestDate: json['requestDate'] as String? ?? '',
         status: json['status'] as String? ?? 'PENDING',
         note: json['note'] as String?,
@@ -666,13 +674,16 @@ class WeeklyLessonPlan {
     final result = List<String>.filled(5, '');
     final lines = (activities ?? '').split('\n');
     for (var i = 0; i < lines.length && i < 5; i++) {
-      result[i] = lines[i].replaceFirst(RegExp(r'^Thứ\s*[2-6]\s*:\s*'), '').trim();
+      result[i] = lines[i]
+          .replaceFirst(RegExp(r'^Thứ\s*[2-6]\s*:\s*'), '')
+          .trim();
     }
     return result;
   }
 
   factory WeeklyLessonPlan.fromJson(Map<String, dynamic> json) {
-    DateTime? parse(dynamic v) => v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
+    DateTime? parse(dynamic v) =>
+        v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
     return WeeklyLessonPlan(
       id: (json['id'] ?? '').toString(),
       classId: (json['classId'] ?? '').toString(),
@@ -716,12 +727,12 @@ class TimetableSlot {
   }
 
   factory TimetableSlot.fromJson(Map<String, dynamic> json) => TimetableSlot(
-        dayOfWeek: (json['dayOfWeek'] ?? '').toString().toUpperCase(),
-        startTime: _hm(json['startTime']),
-        endTime: _hm(json['endTime']),
-        activityName: (json['activityName'] ?? '').toString(),
-        teacherName: json['teacherName'] as String?,
-      );
+    dayOfWeek: (json['dayOfWeek'] ?? '').toString().toUpperCase(),
+    startTime: _hm(json['startTime']),
+    endTime: _hm(json['endTime']),
+    activityName: (json['activityName'] ?? '').toString(),
+    teacherName: json['teacherName'] as String?,
+  );
 }
 
 /// Bối cảnh một tuần năm học khi soạn giáo án: ngày, hạn nộp, TKB đã ban hành, giáo án hiện có.
@@ -735,7 +746,8 @@ class LessonPlanWeekContext {
   final DateTime? lockAt;
   final bool pastDeadline;
   final bool locked;
-  final String timetableStatus; // NOT_CREATED, DRAFT, PENDING_APPROVAL, NEEDS_REVISION, APPROVED
+  final String
+  timetableStatus; // NOT_CREATED, DRAFT, PENDING_APPROVAL, NEEDS_REVISION, APPROVED
   final bool timetablePublished;
   final List<TimetableSlot> timetableItems;
   final WeeklyLessonPlan? existingPlan;
@@ -776,7 +788,8 @@ class LessonPlanWeekContext {
   }
 
   factory LessonPlanWeekContext.fromJson(Map<String, dynamic> json) {
-    DateTime? parse(dynamic v) => v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
+    DateTime? parse(dynamic v) =>
+        v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
     final items = json['timetableItems'] as List? ?? [];
     final plan = json['existingPlan'];
     return LessonPlanWeekContext(
@@ -791,8 +804,12 @@ class LessonPlanWeekContext {
       locked: json['locked'] == true,
       timetableStatus: (json['timetableStatus'] ?? 'NOT_CREATED').toString(),
       timetablePublished: json['timetablePublished'] == true,
-      timetableItems: items.map((e) => TimetableSlot.fromJson(e as Map<String, dynamic>)).toList(),
-      existingPlan: plan is Map<String, dynamic> ? WeeklyLessonPlan.fromJson(plan) : null,
+      timetableItems: items
+          .map((e) => TimetableSlot.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      existingPlan: plan is Map<String, dynamic>
+          ? WeeklyLessonPlan.fromJson(plan)
+          : null,
       canSubmit: json['canSubmit'] == true,
       blockingReason: json['blockingReason'] as String?,
     );
@@ -876,7 +893,8 @@ class ClassEquipmentOption {
     required this.damagedQuantity,
   });
 
-  factory ClassEquipmentOption.fromJson(Map<String, dynamic> json) => ClassEquipmentOption(
+  factory ClassEquipmentOption.fromJson(Map<String, dynamic> json) =>
+      ClassEquipmentOption(
         equipmentId: json['equipmentId']?.toString() ?? '',
         equipmentCode: json['equipmentCode']?.toString() ?? '',
         name: json['name']?.toString() ?? '',
@@ -927,7 +945,9 @@ class EquipmentIncidentItem {
       description: json['description'] as String? ?? '',
       photoUrl: json['photoUrl'] as String?,
       status: json['status'] as String? ?? 'PENDING',
-      createdAt: at != null ? DateTime.tryParse(at.toString()) ?? DateTime.now() : DateTime.now(),
+      createdAt: at != null
+          ? DateTime.tryParse(at.toString()) ?? DateTime.now()
+          : DateTime.now(),
       handledByName: json['handledByName'] as String?,
       handlerNote: json['handlerNote'] as String?,
     );

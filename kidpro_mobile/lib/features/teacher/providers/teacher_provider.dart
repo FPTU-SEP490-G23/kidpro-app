@@ -1,6 +1,7 @@
 import 'dart:developer';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
+import 'package:intl/intl.dart';
 import 'package:kidpro_mobile/core/constants/api_endpoints.dart';
 import 'package:kidpro_mobile/core/models/pickup_models.dart';
 import 'package:kidpro_mobile/core/network/api_client.dart';
@@ -66,6 +67,10 @@ class TeacherProvider extends ChangeNotifier {
   List<LatePickupRecord> get latePickups => _latePickups;
   bool _hasLateCareAssignment = false;
   bool get hasLateCareAssignment => _hasLateCareAssignment;
+  bool _lateCareAssignmentLoading = false;
+  bool get lateCareAssignmentLoading => _lateCareAssignmentLoading;
+  String? _lateCareAssignmentError;
+  String? get lateCareAssignmentError => _lateCareAssignmentError;
   List<LatePickupRecord> _lateCareStudents = [];
   List<LatePickupRecord> get lateCareStudents => _lateCareStudents;
   String? _lateCareError;
@@ -150,6 +155,7 @@ class TeacherProvider extends ChangeNotifier {
   // NFR-38: the home screen "Sĩ số hiện diện thời gian thực" must always show TODAY,
   // even when the Điểm danh tab currently shows another date.
   DateTime? _studentsDate;
+
   /// Date (yyyy-MM-dd, local) of the attendance data currently in [students].
   DateTime? get studentsDate => _studentsDate;
   Map<String, AttendanceStatus> _todayStatuses = {};
@@ -508,7 +514,6 @@ class TeacherProvider extends ChangeNotifier {
   String _dioMessage(DioException e, String fallback) =>
       apiErrorMessage(e, fallback);
 
-
   Future<void> selectClass(String classId) async {
     if (!_isApprovedAssignedClass(classId)) return;
     if (_currentClassId != classId) _clearSelectedClassData();
@@ -790,7 +795,8 @@ class TeacherProvider extends ChangeNotifier {
           .where((s) => s.status != AttendanceStatus.notArrived)
           .toList();
       if (markedStudents.isEmpty) {
-        _error = 'Chưa có bé nào được điểm danh. Vui lòng điểm danh trước khi lưu.';
+        _error =
+            'Chưa có bé nào được điểm danh. Vui lòng điểm danh trước khi lưu.';
         _loading = false;
         notifyListeners();
         return false;
@@ -1022,7 +1028,9 @@ class TeacherProvider extends ChangeNotifier {
     try {
       final res = await _dio.post(ApiEndpoints.faceChallenge);
       final data = res.data;
-      if (data is Map && data['challenge_id'] != null && data['action'] != null) {
+      if (data is Map &&
+          data['challenge_id'] != null &&
+          data['action'] != null) {
         return (data['challenge_id'].toString(), data['action'].toString());
       }
     } catch (e) {
@@ -1123,14 +1131,19 @@ class TeacherProvider extends ChangeNotifier {
         'studentId': person.studentId,
         'personType': person.personType,
         if (person.guardianId != null) 'guardianId': person.guardianId,
-        'photo': MultipartFile.fromBytes(photoBytes, filename: 'parent_pickup.jpg'),
+        'photo': MultipartFile.fromBytes(
+          photoBytes,
+          filename: 'parent_pickup.jpg',
+        ),
       });
       final res = await _dio.post(
         ApiEndpoints.teacherPickupManualPickup(classId),
         data: form,
         options: Options(receiveTimeout: const Duration(seconds: 45)),
       );
-      final result = ParentPickupRecognitionResult.fromJson(res.data as Map<String, dynamic>);
+      final result = ParentPickupRecognitionResult.fromJson(
+        res.data as Map<String, dynamic>,
+      );
       if (result.checkoutSuccess && result.studentId != null) {
         _markCheckedOut(result.studentId!, result.checkoutTime);
         loadStudents(classId);
@@ -1143,43 +1156,50 @@ class TeacherProvider extends ChangeNotifier {
   }
 
   /// 6B (đúng người) – chọn người đón: quét không khớp, cô xem ảnh đăng ký và xác nhận đúng người.
-  Future<(bool, String)> confirmPickupFaceManually(String verificationId) async {
+  Future<(bool, String)> confirmPickupFaceManually(
+    String verificationId,
+  ) async {
     try {
-      final res = await _dio.post(ApiEndpoints.teacherPickupManualConfirm(verificationId));
-      return (true, (res.data as Map<String, dynamic>)['message']?.toString() ?? '');
+      final res = await _dio.post(
+        ApiEndpoints.teacherPickupManualConfirm(verificationId),
+      );
+      return (
+        true,
+        (res.data as Map<String, dynamic>)['message']?.toString() ?? '',
+      );
     } catch (e) {
       log('confirmPickupFaceManually error: $e');
       return (false, _apiMessage(e, 'Không xác nhận được. Vui lòng quét lại.'));
     }
   }
 
-  /// 6B (không đúng người) → 7B: gửi cảnh báo người lạ cho BGH và phụ huynh.
-  /// Truyền [reviewId] (quét cả lớp) hoặc [verificationId] (chọn người đón).
+  /// 6B (không đúng người) → 7B: gửi thông báo cho phụ huynh của học sinh.
   Future<(PickupStrangerAlert?, String)> raisePickupStrangerAlert({
-    String? classId,
-    String? reviewId,
     String? verificationId,
     String? studentId,
-    Uint8List? photoBytes,
   }) async {
     try {
-      final form = FormData.fromMap({
-        if (classId != null) 'classId': classId,
-        if (reviewId != null) 'reviewId': reviewId,
-        if (verificationId != null) 'verificationId': verificationId,
-        if (studentId != null) 'studentId': studentId,
-        if (photoBytes != null) 'photo': MultipartFile.fromBytes(photoBytes, filename: 'stranger.jpg'),
-      });
-      final res = await _dio.post(
+      final response = await _dio.post(
         ApiEndpoints.teacherPickupStrangerAlert,
-        data: form,
+        data: {
+          if (verificationId != null) 'verificationId': verificationId,
+          if (studentId != null) 'studentId': studentId,
+        },
         options: Options(receiveTimeout: const Duration(seconds: 30)),
       );
-      final alert = PickupStrangerAlert.fromJson(res.data as Map<String, dynamic>);
+      final alert = PickupStrangerAlert.fromJson(
+        response.data as Map<String, dynamic>,
+      );
       return (alert, alert.message);
     } catch (e) {
       log('raisePickupStrangerAlert error: $e');
-      return (null, _apiMessage(e, 'Không gửi được cảnh báo. Hãy giữ bé tại lớp và gọi BGH.'));
+      return (
+        null,
+        _apiMessage(
+          e,
+          'Không gửi được cảnh báo. Hãy giữ bé tại lớp và gọi BGH.',
+        ),
+      );
     }
   }
 
@@ -1287,7 +1307,6 @@ class TeacherProvider extends ChangeNotifier {
 
   String _apiMessage(Object e, String fallback) => apiErrorMessage(e, fallback);
 
-
   // ─────────────────────────────────────────────────────────────
   // 3. Late Pickup (G5-UC-05, BR-020)
   // ─────────────────────────────────────────────────────────────
@@ -1325,14 +1344,23 @@ class TeacherProvider extends ChangeNotifier {
   }
 
   Future<void> loadLateCareAssignment() async {
+    _lateCareAssignmentLoading = true;
+    _lateCareAssignmentError = null;
+    notifyListeners();
     try {
       final response = await _dio.get(ApiEndpoints.teacherLateCareAssignment);
       _hasLateCareAssignment = response.data == true;
     } catch (e) {
       log('loadLateCareAssignment error: $e');
       _hasLateCareAssignment = false;
+      _lateCareAssignmentError = _apiMessage(
+        e,
+        'Không kiểm tra được lịch phân công trông muộn.',
+      );
+    } finally {
+      _lateCareAssignmentLoading = false;
+      notifyListeners();
     }
-    notifyListeners();
   }
 
   Future<void> loadLateCareStudents() async {
@@ -1342,11 +1370,16 @@ class TeacherProvider extends ChangeNotifier {
     try {
       final response = await _dio.get(ApiEndpoints.teacherLateCareStudents);
       _lateCareStudents = (response.data as List? ?? [])
-          .map((item) => LatePickupRecord.fromJson(item as Map<String, dynamic>))
+          .map(
+            (item) => LatePickupRecord.fromJson(item as Map<String, dynamic>),
+          )
           .toList();
     } catch (e) {
       log('loadLateCareStudents error: $e');
-      _lateCareError = _apiMessage(e, 'Không tải được danh sách trẻ trông muộn.');
+      _lateCareError = _apiMessage(
+        e,
+        'Không tải được danh sách trẻ trông muộn.',
+      );
       _lateCareStudents = [];
     } finally {
       _lateCareLoading = false;
@@ -1355,24 +1388,23 @@ class TeacherProvider extends ChangeNotifier {
   }
 
   Future<void> loadLateCareRequests() async {
-    if (!hasApprovedClassAssignment) {
-      _lateCareRequests = [];
-      notifyListeners();
-      return;
-    }
     _lateCareRequestsLoading = true;
     _lateCareRequestsError = null;
     notifyListeners();
     try {
       final response = await _dio.get(ApiEndpoints.teacherLateCareRequests);
       _lateCareRequests = (response.data as List? ?? [])
-          .map((item) => LateCareRequestRecord.fromJson(
-              item as Map<String, dynamic>))
+          .map(
+            (item) =>
+                LateCareRequestRecord.fromJson(item as Map<String, dynamic>),
+          )
           .toList();
     } catch (e) {
       log('loadLateCareRequests error: $e');
-      _lateCareRequestsError =
-          _apiMessage(e, 'Không tải được trạng thái đơn trông muộn.');
+      _lateCareRequestsError = _apiMessage(
+        e,
+        'Không tải được trạng thái đơn trông muộn.',
+      );
       _lateCareRequests = [];
     } finally {
       _lateCareRequestsLoading = false;
@@ -1381,22 +1413,22 @@ class TeacherProvider extends ChangeNotifier {
   }
 
   Future<(bool, String)> submitLateCareRequest(
-    List<String> studentIds,
+    DateTime requestDate,
     String note,
   ) async {
     try {
       await _dio.post(
         ApiEndpoints.teacherLateCareRequests,
-        data: {'studentIds': studentIds, 'note': note.trim()},
+        data: {
+          'requestDate': DateFormat('yyyy-MM-dd').format(requestDate),
+          'note': note.trim(),
+        },
       );
       await loadLateCareRequests();
-      return (true, 'Đã gửi đơn đăng ký trông muộn chờ giáo vụ duyệt.');
+      return (true, 'Đã gửi đơn xin trực trông muộn chờ giáo vụ duyệt.');
     } catch (e) {
-      log('submitLateCareRequest error: $e');
-      return (
-        false,
-        _apiMessage(e, 'Không gửi được đơn đăng ký trông muộn.'),
-      );
+      log('submitLateCareDutyRequest error: $e');
+      return (false, _apiMessage(e, 'Không gửi được đơn xin trực trông muộn.'));
     }
   }
 
@@ -1817,7 +1849,9 @@ class TeacherProvider extends ChangeNotifier {
           if (weekNumber != null) 'weekNumber': weekNumber,
         },
       );
-      final data = res.data is Map<String, dynamic> && res.data['data'] is Map<String, dynamic>
+      final data =
+          res.data is Map<String, dynamic> &&
+              res.data['data'] is Map<String, dynamic>
           ? res.data['data'] as Map<String, dynamic>
           : res.data as Map<String, dynamic>;
       _lessonWeekContext = LessonPlanWeekContext.fromJson(data);
@@ -1859,10 +1893,17 @@ class TeacherProvider extends ChangeNotifier {
         loadLessonWeekContext(classId, weekNumber: weekNumber),
       ]);
       return res.data['message']?.toString() ??
-          (isDraft ? 'Đã lưu bản nháp giáo án.' : 'MSG-188: Gửi kế hoạch giáo dục tuần lên Ban Giám hiệu thành công.');
+          (isDraft
+              ? 'Đã lưu bản nháp giáo án.'
+              : 'MSG-188: Gửi kế hoạch giáo dục tuần lên Ban Giám hiệu thành công.');
     } catch (e) {
       _lastActionFailed = true;
-      return _apiMessage(e, isDraft ? 'Không lưu được bản nháp giáo án.' : 'Không nộp được kế hoạch giáo dục tuần.');
+      return _apiMessage(
+        e,
+        isDraft
+            ? 'Không lưu được bản nháp giáo án.'
+            : 'Không nộp được kế hoạch giáo dục tuần.',
+      );
     }
   }
 
@@ -1953,10 +1994,16 @@ class TeacherProvider extends ChangeNotifier {
   Future<List<ClassEquipmentOption>> loadClassEquipmentOptions() async {
     if (_currentClassId.isEmpty) return [];
     try {
-      final res = await _dio.get(ApiEndpoints.classEquipmentOptions(_currentClassId));
+      final res = await _dio.get(
+        ApiEndpoints.classEquipmentOptions(_currentClassId),
+      );
       final data = res.data;
-      final list = data is Map<String, dynamic> ? (data['data'] as List? ?? []) : (data as List? ?? []);
-      return list.map((e) => ClassEquipmentOption.fromJson(e as Map<String, dynamic>)).toList();
+      final list = data is Map<String, dynamic>
+          ? (data['data'] as List? ?? [])
+          : (data as List? ?? []);
+      return list
+          .map((e) => ClassEquipmentOption.fromJson(e as Map<String, dynamic>))
+          .toList();
     } catch (e) {
       log('loadClassEquipmentOptions error: $e');
       return [];
@@ -1989,7 +2036,8 @@ class TeacherProvider extends ChangeNotifier {
         },
       );
       await loadEquipmentIncidents(_currentClassId);
-      return res.data['message']?.toString() ?? 'Gửi báo cáo sự cố hư hỏng cơ sở vật chất lớp học thành công.';
+      return res.data['message']?.toString() ??
+          'Gửi báo cáo sự cố hư hỏng cơ sở vật chất lớp học thành công.';
     } catch (e) {
       await loadEquipmentIncidents(_currentClassId);
       _lastActionFailed = true;

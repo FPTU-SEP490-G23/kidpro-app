@@ -17,6 +17,7 @@ class PickupFaceCheck extends StatefulWidget {
   final int? guardianId;
   final int? authorizationId;
   final ValueChanged<PickupFaceVerification?> onResult;
+
   /// Ảnh vừa quét (dùng làm bằng chứng khi báo động người lạ).
   final ValueChanged<Uint8List>? onCaptured;
 
@@ -44,9 +45,12 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
 
   Future<void> _scan() async {
     // Mở toàn màn hình (che thanh điều hướng) để quét mặt trực tiếp
-    final scan = await Navigator.of(context, rootNavigator: true).push<PickupFaceScanResult>(
-      MaterialPageRoute(builder: (_) => PickupFaceScanScreen(personName: widget.personName)),
-    );
+    final scan = await Navigator.of(context, rootNavigator: true)
+        .push<PickupFaceScanResult>(
+          MaterialPageRoute(
+            builder: (_) => PickupFaceScanScreen(personName: widget.personName),
+          ),
+        );
     if (scan == null || !mounted) return;
     final bytes = scan.bytes;
 
@@ -60,7 +64,9 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
     widget.onResult(null);
     widget.onCaptured?.call(bytes);
 
-    final (result, message) = await context.read<TeacherProvider>().verifyPickupFace(
+    final (result, message) = await context
+        .read<TeacherProvider>()
+        .verifyPickupFace(
           studentId: widget.studentId,
           personType: widget.personType,
           guardianId: widget.guardianId,
@@ -87,7 +93,10 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
           children: [
             CircularProgressIndicator(),
             SizedBox(height: 10),
-            Text('Đang so khớp khuôn mặt...', style: TextStyle(fontWeight: FontWeight.w600)),
+            Text(
+              'Đang so khớp khuôn mặt...',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
           ],
         ),
       );
@@ -101,11 +110,16 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
           style: ElevatedButton.styleFrom(
             backgroundColor: const Color(0xFF7C3AED),
             foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
           ),
           onPressed: _scan,
           icon: const Icon(Icons.face_retouching_natural),
-          label: const Text('Quét mặt người đón', style: TextStyle(fontWeight: FontWeight.bold)),
+          label: const Text(
+            'Quét mặt người đón',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
         ),
       );
     }
@@ -149,7 +163,11 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
               Expanded(
                 child: Text(
                   title,
-                  style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 15),
+                  style: TextStyle(
+                    color: color,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -159,18 +177,31 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
           const SizedBox(height: 10),
           Row(
             children: [
-              Expanded(child: _photoBox('Ảnh đã đăng ký', result?.referencePhotoUrl, null)),
+              Expanded(
+                child: _photoBox(
+                  'Ảnh đã đăng ký',
+                  result?.referencePhotoUrl,
+                  null,
+                ),
+              ),
               const SizedBox(width: 10),
               Expanded(child: _photoBox('Ảnh vừa quét', null, _photo)),
             ],
           ),
           const SizedBox(height: 10),
-          Text(result?.message ?? _error ?? '', style: const TextStyle(fontSize: 12.5, height: 1.35)),
+          Text(
+            result?.message ?? _error ?? '',
+            style: const TextStyle(fontSize: 12.5, height: 1.35),
+          ),
           if (!_livenessVerified) ...[
             const SizedBox(height: 6),
             const Text(
               '⚠ Chụp tay, chưa xác thực chớp mắt: hãy chắc chắn đây là người thật, không phải ảnh trên điện thoại.',
-              style: TextStyle(fontSize: 12, color: Color(0xFF92400E), fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontSize: 12,
+                color: Color(0xFF92400E),
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ],
           Align(
@@ -195,7 +226,13 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
     } else {
       image = Container(
         color: Colors.grey.shade200,
-        child: Center(child: Icon(Icons.person_off_outlined, color: Colors.grey.shade400, size: 36)),
+        child: Center(
+          child: Icon(
+            Icons.person_off_outlined,
+            color: Colors.grey.shade400,
+            size: 36,
+          ),
+        ),
       );
     }
     return Column(
@@ -205,7 +242,10 @@ class _PickupFaceCheckState extends State<PickupFaceCheck> {
           child: AspectRatio(aspectRatio: 3 / 4, child: image),
         ),
         const SizedBox(height: 4),
-        Text(label, style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+        Text(
+          label,
+          style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+        ),
       ],
     );
   }
@@ -238,7 +278,14 @@ class ManualReviewButtons extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(question, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: Color(0xFF92400E))),
+          Text(
+            question,
+            style: const TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 13.5,
+              color: Color(0xFF92400E),
+            ),
+          ),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -251,7 +298,10 @@ class ManualReviewButtons extends StatelessWidget {
                   ),
                   onPressed: busy ? null : onInvalid,
                   icon: const Icon(Icons.gpp_bad_rounded, size: 18),
-                  label: const Text('Không đúng\nbáo động', textAlign: TextAlign.center),
+                  label: const Text(
+                    'Không đúng\nGửi phụ huynh',
+                    textAlign: TextAlign.center,
+                  ),
                 ),
               ),
               const SizedBox(width: 10),
@@ -264,9 +314,19 @@ class ManualReviewButtons extends StatelessWidget {
                   ),
                   onPressed: busy ? null : onValid,
                   icon: busy
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
                       : const Icon(Icons.how_to_reg_rounded, size: 18),
-                  label: const Text('Đúng người\nbàn giao', textAlign: TextAlign.center),
+                  label: const Text(
+                    'Đúng người\nbàn giao',
+                    textAlign: TextAlign.center,
+                  ),
                 ),
               ),
             ],
@@ -282,7 +342,11 @@ class CallParentsCard extends StatelessWidget {
   final String title;
   final List<({String name, String? phone})> parents;
 
-  const CallParentsCard({super.key, required this.title, required this.parents});
+  const CallParentsCard({
+    super.key,
+    required this.title,
+    required this.parents,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -301,34 +365,53 @@ class CallParentsCard extends StatelessWidget {
               const Icon(Icons.block_rounded, color: AppColors.error, size: 20),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(title,
-                    style: const TextStyle(color: Color(0xFF991B1B), fontWeight: FontWeight.bold, fontSize: 13.5)),
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    color: Color(0xFF991B1B),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13.5,
+                  ),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          const Text('Không bàn giao trẻ. Vui lòng gọi bố mẹ của bé:',
-              style: TextStyle(fontSize: 12.5, color: Color(0xFF991B1B))),
+          const Text(
+            'Không bàn giao trẻ. Vui lòng gọi bố mẹ của bé:',
+            style: TextStyle(fontSize: 12.5, color: Color(0xFF991B1B)),
+          ),
           const SizedBox(height: 6),
           if (parents.isEmpty)
-            const Text('(Chưa có số điện thoại bố mẹ trên hệ thống, liên hệ BGH)',
-                style: TextStyle(fontSize: 12.5, fontStyle: FontStyle.italic))
+            const Text(
+              '(Chưa có số điện thoại bố mẹ trên hệ thống, liên hệ BGH)',
+              style: TextStyle(fontSize: 12.5, fontStyle: FontStyle.italic),
+            )
           else
-            ...parents.map((p) => Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.phone_rounded, size: 16, color: AppColors.primary),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: SelectableText(
-                          '${p.name}${p.phone != null ? ' – ${p.phone}' : ''}',
-                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+            ...parents.map(
+              (p) => Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.phone_rounded,
+                      size: 16,
+                      color: AppColors.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: SelectableText(
+                        '${p.name}${p.phone != null ? ' – ${p.phone}' : ''}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
                         ),
                       ),
-                    ],
-                  ),
-                )),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           const SizedBox(height: 4),
           Text(
             'Nếu bố mẹ đồng ý cho người này đón, bố mẹ tạo mã đón hộ trên app để cô quét ở tab "Đón hộ".',
