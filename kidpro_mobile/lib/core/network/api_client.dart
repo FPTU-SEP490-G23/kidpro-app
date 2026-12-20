@@ -9,11 +9,11 @@ class ApiClient {
   late final Dio dio;
 
   /// Ưu tiên `--dart-define=BASE_URL=...` (compile-time flag),
-  /// mặc định trỏ về server http://52.62.16.130:8080.
+  /// mặc định trỏ về backend production qua HTTPS.
   static const _envBaseUrl = String.fromEnvironment('BASE_URL');
   static String get defaultHostUrl => _envBaseUrl.isNotEmpty
       ? _envBaseUrl
-      : 'http://52.62.16.130:8080';
+      : 'https://api.kidpro.id.vn';
 
   String get baseUrl => dio.options.baseUrl;
   String get currentBaseUrl => dio.options.baseUrl;
